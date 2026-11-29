@@ -293,6 +293,13 @@ def key_karaoke(item, line, shown, fps, frames, highlight=True):
     base = int(comp.GetAttrs().get("COMPN_RenderStart", 0) or 0)
     comp.Lock()
     try:
+        dim = comp.FindTool("LyricText")
+        if dim:     # styles added to the pool before the premultiply fix still carry a straight colour
+            a = float(dim.GetInput("Alpha1") or 1)
+            rgb = [float(dim.GetInput(ch) or 0) for ch in ("Red1", "Green1", "Blue1")]
+            if a < 1 and max(rgb) > a + 1e-6:
+                for ch, v in zip(("Red1", "Green1", "Blue1"), rgb):
+                    dim.SetInput(ch, v * a)
         hl.AddModifier("End", "BezierSpline")
         if not highlight:
             hl.SetInput("End", 0.0, base)
