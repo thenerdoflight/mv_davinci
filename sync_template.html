@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lyric Sync</title>
+<style>
+  :root { --bg:#16171b; --panel:#202228; --text:#e8e8ea; --dim:#8b8d96; --accent:#ff5a5f; --ok:#4cc38a; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:15px/1.4 system-ui, sans-serif; }
+  header { position:sticky; top:0; background:var(--panel); padding:14px 16px; border-bottom:1px solid #000; z-index:2; }
+  h1 { margin:0 0 8px; font-size:18px; }
+  audio { width:100%; }
+  .row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-top:8px; }
+  button, select { background:#2d3038; color:var(--text); border:1px solid #3a3d47; border-radius:6px; padding:6px 10px; font:inherit; cursor:pointer; }
+  button.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
+  .help { color:var(--dim); font-size:13px; margin-top:8px; }
+  kbd { background:#2d3038; border:1px solid #444; border-radius:4px; padding:0 5px; font-size:12px; }
+  ol { list-style:none; margin:0; padding:8px 16px 50vh; }
+  li { display:flex; gap:12px; padding:6px 10px; border-radius:6px; cursor:pointer; }
+  li:hover { background:#1d1f25; }
+  li .t { font-family:ui-monospace, monospace; color:var(--dim); width:72px; flex:none; }
+  li.timed .t { color:var(--ok); }
+  li.cursor { outline:2px solid var(--accent); }
+  li.playing { background:#2a2c34; }
+  li.brk .x { color:var(--dim); font-style:italic; }
+  li .del { margin-left:auto; color:var(--dim); visibility:hidden; }
+  li:hover .del { visibility:visible; }
+  .sec { color:var(--accent); font-size:12px; text-transform:uppercase; letter-spacing:.06em; padding:14px 10px 2px; }
+</style>
+</head>
+<body>
+<header>
+  <h1 id="title"></h1>
+  <audio id="a" controls preload="auto"></audio>
+  <div class="row">
+    <button id="play" class="primary">Play / Pause (P)</button>
+    <label>Speed <select id="speed"><option>0.5</option><option>0.75</option><option selected>1</option></select></label>
+    <label>Nudge all <button data-n="-0.1">-0.1s</button><button data-n="0.1">+0.1s</button></label>
+    <button id="dl" class="primary">Save lyrics.lrc</button>
+  </div>
+  <div class="help">
+    <kbd>Space</kbd> stamp the outlined line at the current time and move on ·
+    <kbd>B</kbd> add a break (lyrics leave screen) ·
+    <kbd>Backspace</kbd> undo ·
+    <kbd>&larr;</kbd>/<kbd>&rarr;</kbd> seek 3s ·
+    click a line to jump there and re-stamp from it.
+    Then run <code>python lyricvid.py build &lt;folder&gt; --lrc &lt;saved file&gt;</code>
+  </div>
+</header>
+<ol id="list"></ol>
+<script>
+const DATA = __DATA__;
+const a = document.getElementById('a');
+a.src = DATA.audio;
+document.getElementById('title').textContent = (DATA.artist ? DATA.artist + ' - ' : '') + DATA.title;
+
+let items = DATA.lines.map((l, i) => ({ text: l.text, t: l.t, section: l.section, id: i }));
+let cursor = 0, undo = [];
+
+const fmt = t => t == null ? '--:--.--' :
+  String(Math.floor(t / 60)).padStart(2, '0') + ':' + (t % 60).toFixed(2).padStart(5, '0');
+const sorted = () => items.slice().sort((x, y) => (x.t ?? 1e9) - (y.t ?? 1e9) || x.id - y.id);
+const lyrics = () => items.filter(x => x.text);
+
+function render() {
+  const ol = document.getElementById('list');
+  ol.innerHTML = '';
+  const cur = lyrics()[cursor];
+  const now = a.currentTime;
+  const all = sorted();
+  let playing = null;
+  for (const it of all) if (it.t != null && it.t <= now) playing = it;
+  for (const it of all) {
+    if (it.section) { const s = document.createElement('div'); s.className = 'sec'; s.textContent = it.section; ol.appendChild(s); }
+    const li = document.createElement('li');
+    li.className = (it.t != null ? 'timed ' : '') + (it === cur ? 'cursor ' : '') + (it === playing ? 'playing ' : '') + (it.text ? '' : 'brk');
+    li.innerHTML = '<span class="t"></span><span class="x"></span>' + (it.text ? '' : '<span class="del">remove</span>');
+    li.querySelector('.t').textContent = fmt(it.t);
+    li.querySelector('.x').textContent = it.text || '— break —';
+    li.onclick = e => {
+      if (!it.text) { if (e.target.classList.contains('del')) { items = items.filter(x => x !== it); render(); } return; }
+      cursor = lyrics().indexOf(it);
+      if (it.t != null) a.currentTime = Math.max(0, it.t - 1.5);
+      render();
+    };
+    ol.appendChild(li);
+    if (it === cur) li.dataset.cur = '1';
+  }
+}
+
+function scrollToCursor() {
+  const el = document.querySelector('li[data-cur]');
+  if (el) el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+}
+
+function stamp() {
+  const L = lyrics();
+  if (cursor >= L.length) return;
+  undo.push({ kind: 'stamp', it: L[cursor], old: L[cursor].t, cursor });
+  L[cursor].t = +a.currentTime.toFixed(2);
+  cursor++;
+  render(); scrollToCursor();
+}
+
+function addBreak() {
+  const it = { text: '', t: +a.currentTime.toFixed(2), section: null, id: items.length + 0.5 };
+  items.push(it); undo.push({ kind: 'break', it }); render();
+}
+
+function doUndo() {
+  const u = undo.pop(); if (!u) return;
+  if (u.kind === 'stamp') { u.it.t = u.old; cursor = u.cursor; }
+  else items = items.filter(x => x !== u.it);
+  render(); scrollToCursor();
+}
+
+function toLrc() {
+  const out = ['[ti:' + DATA.title + ']', '[ar:' + DATA.artist + ']', ''];
+  for (const it of sorted()) {
+    if (it.t == null) continue;
+    if (it.section) out.push('', '; ' + it.section);
+    out.push('[' + fmt(it.t) + ']' + it.text);
+  }
+  return out.join('\n') + '\n';
+}
+
+document.getElementById('dl').onclick = () => {
+  const missing = lyrics().filter(x => x.t == null).length;
+  if (missing && !confirm(missing + ' line(s) have no time yet and will be left out. Save anyway?')) return;
+  const url = URL.createObjectURL(new Blob([toLrc()], { type: 'text/plain' }));
+  const link = Object.assign(document.createElement('a'), { href: url, download: 'lyrics.lrc' });
+  link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
+};
+document.getElementById('play').onclick = () => a.paused ? a.play() : a.pause();
+document.getElementById('speed').onchange = e => a.playbackRate = +e.target.value;
+document.querySelectorAll('[data-n]').forEach(b => b.onclick = () => {
+  const n = +b.dataset.n; items.forEach(it => { if (it.t != null) it.t = Math.max(0, +(it.t + n).toFixed(2)); }); render();
+});
+
+window.addEventListener('keydown', e => {
+  if (e.target.tagName === 'SELECT') return;
+  const k = e.key;
+  if (k === ' ') { e.preventDefault(); stamp(); }
+  else if (k === 'Backspace') { e.preventDefault(); doUndo(); }
+  else if (k === 'b' || k === 'B') addBreak();
+  else if (k === 'p' || k === 'P') a.paused ? a.play() : a.pause();
+  else if (k === 'ArrowLeft') { e.preventDefault(); a.currentTime = Math.max(0, a.currentTime - 3); }
+  else if (k === 'ArrowRight') { e.preventDefault(); a.currentTime += 3; }
+});
+
+let last = null;
+a.addEventListener('timeupdate', () => {
+  const p = sorted().filter(x => x.t != null && x.t <= a.currentTime).pop();
+  if (p !== last) { last = p; render(); }
+});
+render();
+</script>
+</body>
+</html>

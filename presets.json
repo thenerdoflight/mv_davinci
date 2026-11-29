@@ -1,0 +1,92 @@
+{
+  "_help": [
+    "Each preset becomes a title in Resolve: Effects > Titles > 'LyricVid <name>'.",
+    "Keyframes are [frame, value] pairs at the template's own frame rate. Frame 0 = when the lyric clip starts.",
+    "The 'in' animation plays at the start of every lyric clip and 'out_frames' fade it out at the end,",
+    "whatever the clip length (the middle part is stretched by a Keyframe Stretcher, like Resolve's own titles).",
+    "per_char channels animate every character, each one 'stagger' frames after the previous:",
+    "  opacity  0..1",
+    "  scale    1 = normal size",
+    "  rotation degrees",
+    "  offset   {from: [x, y] (fraction of frame width/height, + is right/up), frames: N}",
+    "ease: 'smooth' (ease in/out) or 'linear'.",
+    "look: font/style/size/center/color etc. Center [0.5, 0.5] = middle of frame, [0.5, 0.15] = low.",
+    "After editing, run:  python lyricvid_templates.py install   then restart Resolve."
+  ],
+  "defaults": {
+    "look": {
+      "font": "Open Sans",
+      "style": "Bold",
+      "size": 0.07,
+      "center": [0.5, 0.18],
+      "color": [1, 1, 1],
+      "tracking": 1.0,
+      "line_spacing": 1.0,
+      "shadow": true,
+      "outline": false
+    },
+    "length": 120,
+    "out_frames": 8,
+    "stagger": 0,
+    "ease": "smooth"
+  },
+  "presets": [
+    {
+      "name": "Fade",
+      "per_char": { "opacity": [[0, 0], [8, 1]] }
+    },
+    {
+      "name": "Rise",
+      "stagger": 1,
+      "per_char": {
+        "opacity": [[0, 0], [10, 1]],
+        "offset": { "from": [0, -0.04], "frames": 12 }
+      }
+    },
+    {
+      "name": "Drop",
+      "stagger": 1,
+      "per_char": {
+        "opacity": [[0, 0], [6, 1]],
+        "offset": { "from": [0, 0.06], "frames": 10 }
+      }
+    },
+    {
+      "name": "Pop",
+      "stagger": 1,
+      "per_char": {
+        "opacity": [[0, 0], [3, 1]],
+        "scale": [[0, 0], [7, 1.25], [11, 1]]
+      }
+    },
+    {
+      "name": "Typewriter",
+      "stagger": 2,
+      "ease": "linear",
+      "per_char": { "opacity": [[0, 0], [1, 1]] }
+    },
+    {
+      "name": "Spin In",
+      "stagger": 1,
+      "per_char": {
+        "opacity": [[0, 0], [6, 1]],
+        "rotation": [[0, -90], [12, 0]],
+        "scale": [[0, 0.5], [12, 1]]
+      }
+    },
+    {
+      "name": "Big Center",
+      "look": { "size": 0.11, "center": [0.5, 0.5], "style": "Extrabold" },
+      "stagger": 1,
+      "per_char": {
+        "opacity": [[0, 0], [4, 1]],
+        "scale": [[0, 1.6], [8, 1]]
+      }
+    },
+    {
+      "name": "Static",
+      "out_frames": 4,
+      "per_char": { "opacity": [[0, 0], [2, 1]] }
+    }
+  ]
+}
