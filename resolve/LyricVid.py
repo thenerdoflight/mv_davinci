@@ -6,6 +6,7 @@
 #   "Next line" (small preview of the coming lyric) | "Lyrics" (one animated title per line)
 #   A1 the song, with section markers on the timeline and beat/bar markers on the song clip.
 # Every part can be redone on its own, so media you placed by hand is never thrown away.
+import math
 import os
 import re
 import sys
@@ -139,6 +140,56 @@ def clip_fps(mpi, default):
         return default
 
 
+_END_EXCLUSIVE = None   # how this Resolve reads AppendToTimeline's endFrame; learned from the first clip
+
+
+def append_clips(tl, infos, probe=True):
+    """AppendToTimeline, but each info gives 'length' (timeline frames) instead of 'endFrame'.
+
+    Source frames run at the clip's own rate, which can differ from the timeline's (titles take the
+    project rate, e.g. 24 fps on a 30 fps timeline). Rounding that conversion down leaves 1-2 frame
+    gaps between back-to-back clips, so the source range is rounded up and the clip is then trimmed
+    to its exact length.
+
+    Resolve 21 treats endFrame as exclusive; older builds may treat it as inclusive. The first clip
+    placed with probe=True tells us which. Clips that run to the end of their media (the song, the
+    background) can't tell, because Resolve clamps them to the source, so those pass probe=False."""
+    global _END_EXCLUSIVE
+    mp = pool()
+    tf = fps_of(tl)
+
+    def src_frames(info):
+        return max(1, math.ceil(info["length"] * clip_fps(info["mediaPoolItem"], tf) / tf - 1e-6))
+
+    def entry(info, exclusive):
+        d = {k: v for k, v in info.items() if k != "length"}
+        d["endFrame"] = info["startFrame"] + src_frames(info) - (0 if exclusive else 1)
+        return d
+
+    placed = []
+    infos = list(infos)
+    want = {round(i["recordFrame"]): i["length"] for i in infos}
+    if probe and _END_EXCLUSIVE is None and infos:
+        first = infos[0]
+        got = mp.AppendToTimeline([entry(first, True)]) or []
+        if got:
+            src = got[0].GetDuration() * clip_fps(first["mediaPoolItem"], tf) / tf
+            _END_EXCLUSIVE = src < src_frames(first) + 0.5
+            if not _END_EXCLUSIVE:          # one source frame too long: redo it the inclusive way
+                tl.DeleteClips(got, False)
+                got = mp.AppendToTimeline([entry(first, False)]) or []
+            infos = infos[1:]
+        placed += got
+    if infos:
+        exclusive = _END_EXCLUSIVE is not False
+        placed += mp.AppendToTimeline([entry(i, exclusive) for i in infos]) or []
+    for it in placed:                       # trim the rounded-up source range to the exact length
+        extra = it.GetDuration() - want.get(it.GetStart(), it.GetDuration())
+        if extra > 0:
+            it.SetRightOffset(it.GetRightOffset() + extra)
+    return placed
+
+
 def wrap(text, limit):
     if limit <= 0 or len(text) <= limit or "\n" in text:
         return text
@@ -229,9 +280,8 @@ def style_clip(item, center=None, size_mul=None, alpha=None):
             main.SetInput("Size", float(main.GetInput("Size")) * size_mul)
         except Exception:
             pass
-    if alpha is not None:
-        for t in tps:
-            t.SetInput("Alpha1", alpha)
+    if alpha is not None:   # clip opacity: Text+ Alpha1 alone does nothing visible (colour is premultiplied)
+        item.SetProperty("Opacity", alpha * 100)
 
 
 def key_karaoke(item, line, shown, fps, frames, highlight=True):
@@ -326,7 +376,6 @@ def place_lyrics(tl, template, song, settings, o, log):
     center = o.get("center") or ((0.5, 0.30) if vertical else None)
     fps, t0 = fps_of(tl), tl.GetStartFrame()
     lines = LV.timed_lines(song, settings)
-    mp = pool()
     placed = 0
     for n, line in enumerate(lines, 1):
         fa, fb = int(round(line["start"] * fps)), int(round(line["end"] * fps))
@@ -335,8 +384,8 @@ def place_lyrics(tl, template, song, settings, o, log):
             continue
         shown = wrap(line["text"].upper() if o["upper"] else line["text"], o["wrap"])
         tpl = template_for(line["section"])
-        items = mp.AppendToTimeline([{"mediaPoolItem": tpl, "startFrame": 0, "endFrame": frames - 1,
-                                      "trackIndex": lyr, "recordFrame": t0 + fa}])
+        items = append_clips(tl, [{"mediaPoolItem": tpl, "startFrame": 0, "length": frames,
+                                   "trackIndex": lyr, "recordFrame": t0 + fa}])
         if not items:
             log(f"  could not place line {n}")
             continue
@@ -345,14 +394,14 @@ def place_lyrics(tl, template, song, settings, o, log):
         key_karaoke(it, line, shown, fps, frames)
         if center:
             style_clip(it, center=center)
-        try:
-            it.SetName(f"{n:03d} {line['text'][:40]}")
+        try:                                # Resolve refuses names with : ? and other filename characters
+            it.SetName(f"{n:03d} " + re.sub(r'[\\/:*?"<>|]', "", line["text"])[:40])
         except Exception:
             pass
         if o["next_line"] and line["next"] and (line["next_gap"] or 0) < 3:
             nshown = wrap(line["next"].upper() if o["upper"] else line["next"], o["wrap"])
-            pv = mp.AppendToTimeline([{"mediaPoolItem": tpl, "startFrame": 0, "endFrame": frames - 1,
-                                       "trackIndex": nxt_track, "recordFrame": t0 + fa}])
+            pv = append_clips(tl, [{"mediaPoolItem": tpl, "startFrame": 0, "length": frames,
+                                    "trackIndex": nxt_track, "recordFrame": t0 + fa}])
             if pv:
                 set_clip_text(pv[0], nshown)
                 key_karaoke(pv[0], line, nshown, fps, frames, highlight=False)
@@ -399,9 +448,9 @@ def add_background(tl, folder, settings, song, log):
     k = ensure_track(tl, BG_TRACK)
     clear_track(tl, k, only_from=folder)
     fps = fps_of(tl)
-    pool().AppendToTimeline([{"mediaPoolItem": mpi, "startFrame": 0,
-                              "endFrame": int(song.duration * clip_fps(mpi, fps)) - 1, "trackIndex": k,
-                              "recordFrame": tl.GetStartFrame()}])
+    append_clips(tl, [{"mediaPoolItem": mpi, "startFrame": 0,
+                       "length": int(round(song.duration * fps)), "trackIndex": k,
+                       "recordFrame": tl.GetStartFrame()}], probe=False)
     log("  album art background placed on V1")
 
 
@@ -421,9 +470,9 @@ def add_media(tl, folder, o, log):
         rec_a, rec_b = int(round(p["start"] * fps)), int(round(p["end"] * fps))   # no 1-frame overlaps
         a = int(round(p["in"] * cf))
         infos.append({"mediaPoolItem": mpi, "startFrame": a,
-                      "endFrame": a + max(1, int(round((rec_b - rec_a) * cf / fps))) - 1,
+                      "length": max(1, rec_b - rec_a),
                       "trackIndex": k, "recordFrame": t0 + rec_a})
-    placed = pool().AppendToTimeline(infos) or []
+    placed = append_clips(tl, infos)
     log(f"  placed {len(placed)} media clips on 'Media 1' (cut every {o['every']} beats)")
 
 
@@ -459,9 +508,9 @@ def build_timeline(folder, template, o, log):
     tl.SetTrackName("audio", 1, "Song")
 
     fps = fps_of(tl)
-    mp.AppendToTimeline([{"mediaPoolItem": song_clip, "startFrame": 0,
-                          "endFrame": int(song.duration * fps) - 1, "mediaType": 2,
-                          "trackIndex": 1, "recordFrame": tl.GetStartFrame()}])
+    append_clips(tl, [{"mediaPoolItem": song_clip, "startFrame": 0,
+                       "length": int(round(song.duration * fps)), "mediaType": 2,
+                       "trackIndex": 1, "recordFrame": tl.GetStartFrame()}], probe=False)
     n = place_lyrics(tl, template, song, settings, o, log)
     log(f"  {n} lyric clips")
     step(lambda: add_beat_markers(tl, folder, o["beat_markers"], log), log)
@@ -514,7 +563,8 @@ win = disp.AddWindow({"ID": "LyricVidWin", "WindowTitle": "LyricVid", "Geometry"
         ui.Button({"ID": "Refresh", "Text": "Refresh", "Weight": 0.2})),
     ui.Label({"ID": "Hint", "WordWrap": True, "Weight": 0, "Text":
               "Titles are placed from the Media Pool. 'Add to pool' tries to do it for you; if it can't, "
-              "drag the style from Effects > Titles > LyricVid into the Media Pool and press Refresh. "
+              "drag the style from Effects > Titles > LyricVid onto any timeline, delete it there "
+              "(it stays in the Media Pool) and press Refresh. "
               "Your own styled Text+ works too."}),
     row("Section styles", ui.LineEdit({"ID": "Sections", "Weight": 0.72,
                                        "PlaceholderText": "Chorus=LyricVid Big Center; Bridge=LyricVid Spin In"})),

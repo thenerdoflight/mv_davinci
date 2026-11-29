@@ -243,8 +243,10 @@ def build_karaoke(p: dict) -> str:
             "StyledText = Input { Value = StyledText { Value = \"Karaoke lyric line\" }, }",
             f"Font = {val(look.get('font', 'Open Sans'))}", f"Style = {val(look.get('style', 'Bold'))}",
             "VerticalJustificationNew = Input { Value = 3, }", "HorizontalJustificationNew = Input { Value = 3, }",
-            f"Red1 = {val(color[0])}", f"Green1 = {val(color[1])}", f"Blue1 = {val(color[2])}",
-            f"Alpha1 = {val(alpha)}",
+            # Fusion colour is premultiplied: lowering Alpha1 alone still draws solid colour,
+            # so scale RGB by alpha too or the dim layer shows full brightness.
+            f"Red1 = {val(color[0] * alpha)}", f"Green1 = {val(color[1] * alpha)}",
+            f"Blue1 = {val(color[2] * alpha)}", f"Alpha1 = {val(alpha)}",
         ] + extra
         return (f"\t\t\t\t{tool} = TextPlus {{\n\t\t\t\t\tNameSet = true,\n\t\t\t\t\tInputs = {{\n"
                 + "".join(f"\t\t\t\t\t\t{x},\n" for x in common) + "\t\t\t\t\t},\n\t\t\t\t},\n")
@@ -325,15 +327,16 @@ def install() -> None:
     files = build_all()
     sup = resolve_support_dir()
     tdir = sup / "Templates" / "Edit" / "Titles" / "LyricVid"
-    if tdir.exists():
-        shutil.rmtree(tdir)
-    tdir.mkdir(parents=True)
+    tdir.mkdir(parents=True, exist_ok=True)
+    # Clear old styles file by file: Resolve keeps the folder itself open while it runs.
+    for old in tdir.glob("*.setting"):
+        old.unlink()
     for f in files:
         shutil.copy2(f, tdir / f.name)
     sdir = sup / "Scripts" / "Utility"
     sdir.mkdir(parents=True, exist_ok=True)
     panel = (HERE / "resolve" / "LyricVid.py").read_text(encoding="utf-8")
-    panel = panel.replace("__LYRICVID_HOME__", str(HERE).replace("\\", "\\\\"))
+    panel = panel.replace("__LYRICVID_HOME__", str(HERE))   # goes into a raw string: no escaping
     (sdir / "LyricVid.py").write_text(panel, encoding="utf-8")
     print(f"installed templates -> {tdir}")
     print(f"installed panel     -> {sdir / 'LyricVid.py'}")
