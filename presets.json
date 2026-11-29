@@ -10,6 +10,9 @@
     "  rotation degrees",
     "  offset   {from: [x, y] (fraction of frame width/height, + is right/up), frames: N}",
     "ease: 'smooth' (ease in/out) or 'linear'.",
+    "type 'karaoke': a dim line with a bright copy that fills in word by word (dim_color, dim_alpha,",
+    "  highlight_color). The LyricVid panel keys it to the word times in lyrics.lrc.",
+    "Preview and tweak all of this in the browser:  python lyricvid_templates.py preview",
     "look: font/style/size/center/color etc. Center [0.5, 0.5] = middle of frame, [0.5, 0.15] = low.",
     "After editing, run:  python lyricvid_templates.py install   then restart Resolve."
   ],
@@ -82,6 +85,13 @@
         "opacity": [[0, 0], [4, 1]],
         "scale": [[0, 1.6], [8, 1]]
       }
+    },
+    {
+      "name": "Karaoke",
+      "type": "karaoke",
+      "dim_color": [1, 1, 1],
+      "dim_alpha": 0.45,
+      "highlight_color": [1, 0.84, 0.2]
     },
     {
       "name": "Static",

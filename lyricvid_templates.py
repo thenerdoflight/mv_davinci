@@ -6,6 +6,7 @@ and install them plus the LyricVid panel script into Resolve.
   python lyricvid_templates.py build      # writes templates/*.setting
   python lyricvid_templates.py install    # build + copy into Resolve (restart Resolve after)
   python lyricvid_templates.py uninstall
+  python lyricvid_templates.py preview    # watch/tweak every style in the browser
 
 Each template is built the way Resolve's own animated titles are:
   StyledTextFollower (per-character animation) -> Text+ -> KeyStretcher
@@ -224,6 +225,86 @@ def build_setting(p: dict) -> str:
     )
 
 
+def build_karaoke(p: dict) -> str:
+    """Two Text+ layers: a dim full line underneath and a bright copy on top whose write-on range
+    ('End', 0..1 of the characters) the LyricVid panel keys to each word's start time.
+    No KeyStretcher: the keyframes are real song times. The default wipe below is only a placeholder."""
+    name = "LyricVid" + "".join(ch for ch in p["name"].title() if ch.isalnum())
+    look = p["look"]
+    length = int(p.get("length", 120))
+    dim = p.get("dim_color", [1, 1, 1])
+    dim_a = p.get("dim_alpha", 0.45)
+    hi = p.get("highlight_color", [1, 0.84, 0.2])
+
+    def text_tool(tool, color, alpha, extra):
+        common = [
+            "UseFrameFormatSettings = Input { Value = 1, }", "Width = Input { Value = 1920, }",
+            "Height = Input { Value = 1080, }", f"GlobalOut = {val(length - 1)}",
+            "StyledText = Input { Value = StyledText { Value = \"Karaoke lyric line\" }, }",
+            f"Font = {val(look.get('font', 'Open Sans'))}", f"Style = {val(look.get('style', 'Bold'))}",
+            "VerticalJustificationNew = Input { Value = 3, }", "HorizontalJustificationNew = Input { Value = 3, }",
+            f"Red1 = {val(color[0])}", f"Green1 = {val(color[1])}", f"Blue1 = {val(color[2])}",
+            f"Alpha1 = {val(alpha)}",
+        ] + extra
+        return (f"\t\t\t\t{tool} = TextPlus {{\n\t\t\t\t\tNameSet = true,\n\t\t\t\t\tInputs = {{\n"
+                + "".join(f"\t\t\t\t\t\t{x},\n" for x in common) + "\t\t\t\t\t},\n\t\t\t\t},\n")
+
+    base_extra = [f"Size = {val(look.get('size', 0.07))}", f"Center = {val(look.get('center', [0.5, 0.18]))}",
+                  f"CharacterSpacing = {val(look.get('tracking', 1.0))}",
+                  f"LineSpacing = {val(look.get('line_spacing', 1.0))}"]
+    if look.get("shadow"):
+        base_extra += ["Enabled2 = Input { Value = 1, }", "Name2 = Input { Value = \"Shadow\", }",
+                       "ElementShape2 = Input { Value = 0, }", "Position2 = Input { Value = 1, }",
+                       "Red2 = Input { Value = 0, }", "Green2 = Input { Value = 0, }", "Blue2 = Input { Value = 0, }",
+                       "Alpha2 = Input { Value = 0.6, }", "Offset2 = Input { Value = { 0.004, -0.006 }, }"]
+    # the highlight copies size/position/spacing from the base layer, so they always line up
+    hi_extra = ["Size = Input { Expression = \"LyricText.Size\", }",
+                "Center = Input { Expression = \"LyricText.Center\", }",
+                "CharacterSpacing = Input { Expression = \"LyricText.CharacterSpacing\", }",
+                "LineSpacing = Input { Expression = \"LyricText.LineSpacing\", }",
+                f"End = {connect('LyricWipe')}"]
+    splines = spline("LyricWipe", [[0, 0], [length - 1, 1]], "linear", (255, 200, 0))
+
+    published = [("LyricText", "StyledText", "Lyric", None), ("LyricText", "Font", "Font", 2),
+                 ("LyricText", "Style", None, 2), ("LyricText", "Size", "Size", None),
+                 ("LyricText", "Center", "Position", None), ("LyricText", "CharacterSpacing", "Tracking", None),
+                 ("LyricText", "Red1", "Base Color", 3), ("LyricText", "Green1", None, 3),
+                 ("LyricText", "Blue1", None, 3), ("LyricText", "Alpha1", None, 3),
+                 ("LyricHighlight", "Red1", "Highlight Color", 4), ("LyricHighlight", "Green1", None, 4),
+                 ("LyricHighlight", "Blue1", None, 4),
+                 ("LyricHighlight", "Font", "Highlight Font (keep same as Font)", 5),
+                 ("LyricHighlight", "Style", None, 5)]
+    inputs = ""
+    for i, (op, src, label, group) in enumerate(published, 1):
+        inputs += f"\t\t\t\tInput{i} = InstanceInput {{\n\t\t\t\t\tSourceOp = {qs(op)},\n\t\t\t\t\tSource = {qs(src)},\n"
+        if label:
+            inputs += f"\t\t\t\t\tName = {qs(label)},\n"
+        if group:
+            inputs += f"\t\t\t\t\tControlGroup = {group},\n"
+        inputs += "\t\t\t\t},\n"
+
+    return (
+        "{\n\tTools = ordered() {\n"
+        f"\t\t{name} = GroupOperator {{\n\t\t\tCtrlWZoom = false,\n"
+        f"\t\t\tInputs = ordered() {{\n{inputs}\t\t\t}},\n"
+        "\t\t\tOutputs = {\n\t\t\t\tMainOutput1 = InstanceOutput {\n"
+        "\t\t\t\t\tSourceOp = \"LyricMerge\",\n\t\t\t\t\tSource = \"Output\",\n\t\t\t\t\tName = \"Output\",\n"
+        "\t\t\t\t}\n\t\t\t},\n"
+        "\t\t\tViewInfo = GroupInfo { Pos = { 0, 0 }, Flags = { AllowPan = false, AutoSnap = true }, Direction = \"Horizontal\", PipeStyle = \"Direct\", Scale = 1, Offset = { 0, 0 } },\n"
+        "\t\t\tTools = ordered() {\n"
+        + splines
+        + text_tool("LyricText", dim, dim_a, base_extra)
+        + text_tool("LyricHighlight", hi, 1, hi_extra)
+        + "\t\t\t\tLyricMerge = Merge {\n\t\t\t\t\tInputs = {\n"
+        f"\t\t\t\t\t\tBackground = {connect('LyricText', 'Output')},\n"
+        f"\t\t\t\t\t\tForeground = {connect('LyricHighlight', 'Output')},\n"
+        "\t\t\t\t\t\tPerformDepthMerge = Input { Value = 0, },\n"
+        "\t\t\t\t\t},\n\t\t\t\t\tViewInfo = OperatorInfo { Pos = { 110, 10 } },\n\t\t\t\t}\n"
+        "\t\t\t},\n\t\t}\n\t},\n"
+        f"\tActiveTool = {qs(name)}\n}}\n"
+    )
+
+
 def build_all(presets_path: Path = HERE / "presets.json") -> list:
     cfg = json.loads(presets_path.read_text(encoding="utf-8"))
     OUT.mkdir(exist_ok=True)
@@ -233,7 +314,8 @@ def build_all(presets_path: Path = HERE / "presets.json") -> list:
     for preset in cfg["presets"]:
         p = merged(cfg.get("defaults", {}), preset)
         path = OUT / f"LyricVid {p['name']}.setting"
-        path.write_text(build_setting(p), encoding="utf-8")
+        builder = build_karaoke if p.get("type") == "karaoke" else build_setting
+        path.write_text(builder(p), encoding="utf-8")
         files.append(path)
     print(f"built {len(files)} templates in {OUT}")
     return files
@@ -258,6 +340,22 @@ def install() -> None:
     print("Restart DaVinci Resolve. Titles: Effects > Titles > LyricVid ...   Panel: Workspace > Scripts > LyricVid")
 
 
+def preview(open_browser: bool = True) -> Path:
+    """templates/preview.html: every preset animated in the browser, with a live JSON editor."""
+    cfg = (HERE / "presets.json").read_text(encoding="utf-8")
+    json.loads(cfg)
+    OUT.mkdir(exist_ok=True)
+    page = (HERE / "preview_template.html").read_text(encoding="utf-8").replace(
+        "__PRESETS__", cfg.strip().replace("</", "<\\/"))
+    out = OUT / "preview.html"
+    out.write_text(page, encoding="utf-8")
+    print(f"wrote {out}")
+    if open_browser:
+        import webbrowser
+        webbrowser.open(out.as_uri())
+    return out
+
+
 def uninstall() -> None:
     sup = resolve_support_dir()
     shutil.rmtree(sup / "Templates" / "Edit" / "Titles" / "LyricVid", ignore_errors=True)
@@ -267,4 +365,5 @@ def uninstall() -> None:
 
 if __name__ == "__main__":
     cmd = sys.argv[1] if len(sys.argv) > 1 else "build"
-    {"build": build_all, "install": install, "uninstall": uninstall}.get(cmd, lambda: sys.exit(__doc__))()
+    {"build": build_all, "install": install, "uninstall": uninstall,
+     "preview": preview}.get(cmd, lambda: sys.exit(__doc__))()

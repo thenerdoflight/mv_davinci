@@ -12,7 +12,13 @@ Produces a project folder with:
   <name>.fcpxml       import into Resolve: File > Import > Timeline
   <name>.srt          alternative: import as a subtitle track
   project.json        settings (fps, resolution, font, ...) used by `build`
-  media/              drop your pictures / clips here
+  beats.json          tempo, beat and bar times (for markers and media cuts)
+  cover.jpg / background.mp4   album art and a blurred background made from it
+  media/              drop your pictures / clips here (see `lyricvid.py media`)
+
+Word timing: lyrics.lrc may carry per-word times ("enhanced LRC"):
+  [00:12.00]<00:12.00>Walking <00:12.45>down <00:12.80>the road
+They drive the karaoke highlight. Lines without them get estimated word times.
 """
 from __future__ import annotations
 
@@ -28,7 +34,9 @@ import urllib.request
 import wave
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import List, Optional
+import math
+import random
+from typing import List, Optional, Tuple
 from xml.sax.saxutils import escape, quoteattr
 
 HERE = Path(__file__).resolve().parent
@@ -59,6 +67,7 @@ class Line:
     text: str                       # "" means "break": lyrics off-screen from here
     t: Optional[float] = None       # start time, seconds
     section: Optional[str] = None   # e.g. "Chorus" -> becomes a marker
+    words: Optional[List[Tuple[float, str]]] = None   # per-word start times (karaoke)
 
 
 @dataclass
@@ -74,6 +83,26 @@ class Song:
 TS_RE = re.compile(r"\[(\d{1,3}):(\d{1,2}(?:[.:]\d{1,3})?)\]")
 META_RE = re.compile(r"^\[(ti|ar|al|by|offset|length|re|ve|au):(.*)\]\s*$", re.I)
 SECTION_RE = re.compile(r"^\s*[\[(]([^\]\)]{1,40})[\])]\s*$")   # [Chorus] or (Verse 2)
+WORD_TS_RE = re.compile(r"<(\d{1,3}):(\d{1,2}(?:[.:]\d{1,3})?)>")
+
+
+def split_word_tags(s: str) -> tuple:
+    """'<00:01.00>Hello <00:01.50>world' -> ('Hello world', [(1.0,'Hello'), (1.5,'world')])."""
+    if not WORD_TS_RE.search(s):
+        return s, None
+    words = []
+    parts = WORD_TS_RE.split(s)          # [pre, m, s, text, m, s, text, ...]
+    pre = parts[0].strip()
+    if pre:
+        words.append((None, pre))
+    for i in range(1, len(parts), 3):
+        t = int(parts[i]) * 60 + float(parts[i + 1].replace(":", "."))
+        w = parts[i + 2].strip()
+        if w:
+            words.append((t, w))
+    text = " ".join(w for _, w in words)
+    timed = [(t, w) for t, w in words if t is not None]
+    return text, (timed if len(timed) == len(words) else None)
 
 
 def parse_ts(m: re.Match) -> float:
@@ -119,6 +148,7 @@ def parse_lyrics(text: str) -> tuple[List[Line], dict]:
                 continue
         if not stamps and not s:
             continue
+        s, words = split_word_tags(s)
         section = pending_section
         if section is None and saw_blank and lines and s:
             stanza += 1
@@ -126,7 +156,7 @@ def parse_lyrics(text: str) -> tuple[List[Line], dict]:
         if not stamps:
             stamps = [None]
         for t in stamps:
-            lines.append(Line(text=s, t=t, section=section))
+            lines.append(Line(text=s, t=t, section=section, words=words if len(stamps) == 1 else None))
             section = None
         pending_section = None
         saw_blank = False
@@ -146,7 +176,11 @@ def to_lrc(song: Song) -> str:
         if l.section:
             out.append("")
             out.append(f"; {l.section}")
-        out.append(f"{fmt_ts(l.t or 0)}{l.text}")
+        if l.words and l.text:
+            body = " ".join(f"<{fmt_ts(t)[1:-1]}>{w}" for t, w in l.words)
+        else:
+            body = l.text
+        out.append(f"{fmt_ts(l.t or 0)}{body}")
     return "\n".join(out) + "\n"
 
 
@@ -228,23 +262,31 @@ def reference_breaks(ref: List[Line]) -> List[Line]:
     return [Line(text="", t=l.t) for l in ref if not l.text and l.t is not None]
 
 
-def whisper_align(user: List[Line], audio: Path) -> bool:
-    """Optional: forced alignment with stable-ts (pip install stable-ts). Experimental."""
+def whisper_align(user: List[Line], audio: Path, words_only: bool = False, log=print) -> bool:
+    """Optional: forced alignment with stable-ts (pip install stable-ts). Gives line AND word times.
+    words_only=True keeps the existing line start times and only fills in per-word times."""
     try:
         import stable_whisper  # type: ignore
     except ImportError:
         return False
-    print("  aligning with Whisper (stable-ts)... this can take a few minutes")
+    log("  aligning with Whisper (stable-ts)... this can take a few minutes")
     model = stable_whisper.load_model("base")
-    text = "\n".join(l.text for l in user)
+    lyric_lines = [l for l in user if l.text]
+    text = "\n".join(l.text for l in lyric_lines)
     result = model.align(str(audio), text, language="en")
     words = [w for w in result.all_words()]
     wi = 0
-    for l in user:
-        n = len(l.text.split())
-        if wi < len(words):
-            l.t = float(words[wi].start)
-        wi += n
+    for l in lyric_lines:
+        mine = l.text.split()
+        got = words[wi:wi + len(mine)]
+        if got:
+            if not words_only:
+                l.t = float(got[0].start)
+            l.words = [(float(w.start), mine[k]) for k, w in enumerate(got)]
+            if len(got) < len(mine):      # ran out of aligned words: glue the rest onto the last one
+                t_last, w_last = l.words[-1]
+                l.words[-1] = (t_last, " ".join([w_last] + mine[len(got):]))
+        wi += len(mine)
     return True
 
 
@@ -349,6 +391,44 @@ def timed_events(song: Song, s: dict) -> List[tuple]:
     return ev
 
 
+def estimate_words(text: str, start: float, end: float) -> List[Tuple[float, str]]:
+    """Guess word start times inside a line, weighted by word length."""
+    ws = text.split()
+    if not ws:
+        return []
+    span = max(0.3, min(end - start, 0.55 * len(ws) + 0.03 * len(text)) * 0.9)
+    weights = [len(w) + 2 for w in ws]
+    tot, acc, out = float(sum(weights)), 0.0, []
+    for w, k in zip(ws, weights):
+        out.append((round(start + span * acc / tot, 3), w))
+        acc += k
+    return out
+
+
+def timed_lines(song: Song, s: dict) -> List[dict]:
+    """Every visible lyric as a dict: start, end, text, section (carried forward), words, next."""
+    lines = sorted([l for l in song.lines if l.t is not None], key=lambda l: l.t)
+    out, section = [], None
+    for i, l in enumerate(lines):
+        if l.section:
+            section = l.section
+        if not l.text:
+            continue
+        nxt = lines[i + 1].t if i + 1 < len(lines) else (song.duration or l.t + s["max_line_seconds"])
+        end = min(nxt, l.t + s["max_line_seconds"])
+        if song.duration:
+            end = min(end, song.duration)
+        if end - l.t < s["min_line_seconds"]:
+            end = l.t + s["min_line_seconds"]
+        words = l.words if l.words else estimate_words(l.text, l.t, end)
+        out.append({"start": l.t, "end": end, "text": l.text, "section": section,
+                    "words": words, "words_estimated": not l.words, "gap_after": nxt - end})
+    for i, d in enumerate(out):
+        d["next"] = out[i + 1]["text"] if i + 1 < len(out) else None
+        d["next_gap"] = (out[i + 1]["start"] - d["end"]) if i + 1 < len(out) else None
+    return out
+
+
 def section_markers(song: Song) -> List[tuple]:
     return [(l.t, l.section) for l in song.lines if l.section and l.t is not None]
 
@@ -426,7 +506,7 @@ def write_fcpxml(song: Song, s: dict, audio: Path, path: Path) -> None:
 def write_sync_page(song: Song, audio: Path, folder: Path) -> None:
     tpl = (HERE / "sync_template.html").read_text(encoding="utf-8")
     data = {"title": song.title, "artist": song.artist, "audio": audio.name,
-            "lines": [{"text": l.text, "t": l.t, "section": l.section} for l in song.lines]}
+            "lines": [{"text": l.text, "t": l.t, "section": l.section, "words": l.words} for l in song.lines]}
     blob = json.dumps(data, ensure_ascii=False).replace("</", "<\\/")
     (folder / "sync.html").write_text(tpl.replace("__DATA__", blob), encoding="utf-8")
 
@@ -440,6 +520,272 @@ def slugify(s: str) -> str:
 
 class LyricVidError(Exception):
     pass
+
+
+# --------------------------------------------------------------------------- beats
+
+def read_mono(path: Path, rate: int = 22050):
+    import numpy as np
+    with wave.open(str(path), "rb") as w:
+        sr, ch, n = w.getframerate(), w.getnchannels(), w.getnframes()
+        data = np.frombuffer(w.readframes(n), dtype=np.int16).astype(np.float32) / 32768.0
+    if ch > 1:
+        data = data.reshape(-1, ch).mean(axis=1)
+    step = max(1, int(round(sr / rate)))
+    return data[::step], sr / step
+
+
+def detect_beats(audio: Path) -> dict:
+    """Tempo + beat times with numpy only (spectral-flux onsets, autocorrelation tempo,
+    dynamic-programming beat tracker). Returns {tempo, beats, bars}."""
+    import numpy as np
+    y, sr = read_mono(audio)
+    n_fft, hop = 2048, 512
+    if len(y) < n_fft * 4:
+        return {"tempo": 0, "beats": [], "bars": []}
+    frames = 1 + (len(y) - n_fft) // hop
+    idx = np.arange(n_fft)[None, :] + hop * np.arange(frames)[:, None]
+    spec = np.abs(np.fft.rfft(y[idx] * np.hanning(n_fft), axis=1))
+    logspec = np.log1p(100 * spec)
+    diff = np.maximum(0, np.diff(logspec, axis=0))
+    low_bins = max(2, int(200 * n_fft / sr))           # kick / bass region weighs extra:
+    bands = [diff[:, :low_bins].sum(axis=1), diff.sum(axis=1)]   # hi-hats alone shouldn't lead
+
+    def clean(x):
+        x = np.concatenate([[0], x])
+        x = x - np.convolve(x, np.ones(16) / 16, mode="same")       # remove slow trend
+        x = np.maximum(x, 0)
+        return x / (x.std() + 1e-9)
+    onset = clean(bands[0]) + 0.5 * clean(bands[1])
+    fps = sr / hop
+    t_off = (n_fft / 2) / sr                           # frame index -> time of the window centre
+
+    # tempo: autocorrelation weighted towards ~120 bpm
+    ac = np.correlate(onset, onset, mode="full")[len(onset) - 1:]
+    lags = np.arange(len(ac))
+    bpm = 60 * fps / np.maximum(lags, 1)
+    ok = (bpm >= 60) & (bpm <= 200)
+    weight = np.exp(-0.5 * (np.log2(np.maximum(bpm, 1) / 120) / 0.9) ** 2)
+    score = np.where(ok, ac * weight, 0)
+    period = int(lags[np.argmax(score)])
+    tempo = 60 * fps / period
+
+    # dynamic programming beat tracker (Ellis 2007)
+    n = len(onset)
+    cum, back = onset.copy(), -np.ones(n, dtype=int)
+    lo, hi = int(round(period / 2)), int(round(period * 2))
+    offsets = np.arange(-hi, -lo + 1)
+    penalty = -100 * (np.log(-offsets / period)) ** 2
+    for t in range(hi, n):
+        prev = cum[t + offsets] + penalty
+        k = int(np.argmax(prev))
+        cum[t] = onset[t] + prev[k]
+        back[t] = t + offsets[k]
+    t = int(np.argmax(cum[-period:])) + n - period
+    beats = []
+    while t >= 0:
+        beats.append(t)
+        t = back[t]
+    beats = np.array(beats[::-1]) / fps + t_off
+
+    # bars: pick the phase (0-3) whose beats carry the most onset energy
+    strength = [onset[((beats[p::4] - t_off) * fps).astype(int)].mean() if len(beats[p::4]) else 0
+                for p in range(4)]
+    phase = int(np.argmax(strength))
+    return {"tempo": round(float(tempo), 2), "beats": [round(float(b), 3) for b in beats],
+            "bars": [round(float(b), 3) for b in beats[phase::4]]}
+
+
+def ensure_beats(folder: Path, log=print) -> dict:
+    path = Path(folder) / "beats.json"
+    if path.exists():
+        return json.loads(path.read_text(encoding="utf-8"))
+    try:
+        b = detect_beats(Path(folder) / "song.wav")
+    except ImportError:
+        log("  beat detection needs numpy (pip install numpy) - skipped")
+        return {"tempo": 0, "beats": [], "bars": []}
+    path.write_text(json.dumps(b), encoding="utf-8")
+    log(f"  beats: ~{b['tempo']:.0f} BPM, {len(b['beats'])} beats, {len(b['bars'])} bars")
+    return b
+
+
+# --------------------------------------------------------------------------- album art / background
+
+IMAGE_EXT = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tif", ".tiff"}
+VIDEO_EXT = {".mp4", ".mov", ".mkv", ".webm", ".m4v", ".avi"}
+
+
+_FILTERS: Optional[str] = None
+
+
+def has_filter(name: str) -> bool:
+    """Old ffmpeg builds miss filters (zoompan, eq). Check before using them."""
+    global _FILTERS
+    if _FILTERS is None:
+        try:
+            _FILTERS = subprocess.run(["ffmpeg", "-hide_banner", "-filters"], capture_output=True,
+                                      text=True).stdout
+        except Exception:
+            _FILTERS = ""
+    return f" {name} " in _FILTERS
+
+
+def ffmpeg(*args) -> None:
+    if not shutil.which("ffmpeg"):
+        raise LyricVidError("ffmpeg not found on PATH. Install it from https://ffmpeg.org/")
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", *map(str, args)], check=True)
+
+
+def fetch_cover(info: dict, folder: Path, log=print) -> Optional[Path]:
+    """Save the track's artwork (YouTube Music thumbnail) as cover.jpg."""
+    thumbs = sorted(info.get("thumbnails") or [], key=lambda t: (t.get("width") or 0) * (t.get("height") or 0))
+    url = (thumbs[-1].get("url") if thumbs else None) or info.get("thumbnail")
+    if not url:
+        return None
+    raw = folder / "_cover_download"
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "lyricvid/0.1"})
+        with urllib.request.urlopen(req, timeout=20) as r:
+            raw.write_bytes(r.read())
+        cover = folder / "cover.jpg"
+        ffmpeg("-i", raw, "-frames:v", "1", "-q:v", "2", cover)
+        log("  saved album art -> cover.jpg")
+        return cover
+    except Exception as e:
+        log(f"  could not get album art: {e}")
+        return None
+    finally:
+        raw.unlink(missing_ok=True)
+
+
+def render_background(folder: Path, s: dict, duration: float, log=print) -> Optional[Path]:
+    """background.mp4: the cover, blurred and darkened to fill the frame, with the sharp cover
+    on top (settings 'cover_card': true). A video, not a still, so it can be any length in Resolve."""
+    folder = Path(folder)
+    cover = next((folder / n for n in ("cover.jpg", "cover.png") if (folder / n).exists()), None)
+    if not cover:
+        return None
+    w, h, fps = int(s["width"]), int(s["height"]), s["fps"]
+    out = folder / "background.mp4"
+    bg = (f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},"
+          f"boxblur=luma_radius={max(4, min(w, h) // 20)}:luma_power=3:chroma_radius={max(2, min(w, h) // 60)},"
+          f"colorchannelmixer=rr=0.8:gg=0.8:bb=0.8")
+    if s.get("cover_card", True):
+        card = int(min(w, h) * 0.42)
+        y = int(h * 0.12) if h > w else int((h - card) / 2 - h * 0.08)
+        graph = (f"[0:v]{bg}[bg];[0:v]scale={card}:{card}:force_original_aspect_ratio=increase,"
+                 f"crop={card}:{card}[c];[bg][c]overlay=(W-w)/2:{y},format=yuv420p")
+    else:
+        graph = f"[0:v]{bg},format=yuv420p"
+    log("  rendering background.mp4 from the album art...")
+    ffmpeg("-loop", "1", "-i", cover, "-filter_complex", graph, "-t", f"{duration:.3f}", "-r", fps,
+           "-c:v", "libx264", "-preset", "veryfast", "-tune", "stillimage", "-crf", "20", out)
+    return out
+
+
+# --------------------------------------------------------------------------- media auto-placement
+
+def media_files(folder: Path) -> List[Path]:
+    d = Path(folder) / "media"
+    return sorted([f for f in d.iterdir() if f.is_file() and f.suffix.lower() in IMAGE_EXT | VIDEO_EXT],
+                  key=lambda f: f.name.lower()) if d.exists() else []
+
+
+def media_cut_points(song: Song, beats: dict, every: int, mode: str) -> List[float]:
+    """Cut times for media: every N beats, at every section, or every 4 s as a fallback."""
+    end = song.duration
+    if mode == "sections":
+        cuts = [0.0] + [t for t, _ in section_markers(song) if t > 0.5]
+    elif beats.get("beats") and every > 0:
+        grid = beats["bars"] if every % 4 == 0 and beats.get("bars") else beats["beats"]
+        step = every // 4 if grid is beats.get("bars") else every
+        cuts = [0.0] + [t for t in grid[::max(step, 1)] if t > 0.5]
+    else:
+        cuts = [i * 4.0 for i in range(int(end // 4) + 1)]
+    cuts = sorted(set(round(c, 3) for c in cuts if c < end - 0.5))
+    return cuts + [end]
+
+
+def video_duration(path: Path) -> float:
+    try:
+        r = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of",
+                            "default=nk=1:nw=1", str(path)], capture_output=True, text=True, check=True)
+        return float(r.stdout.strip())
+    except Exception:
+        return 0.0
+
+
+def render_still(src: Path, dst: Path, seconds: float, s: dict, kenburns: bool, variant: int) -> None:
+    """Turn a picture into a clip of exactly `seconds`, filling the frame, with a slow zoom or pan."""
+    clk = Clock(s["fps"])
+    w, h, fps = int(s["width"]), int(s["height"]), clk.num / clk.den
+    frames = max(1, int(round(seconds * fps)))
+    enc = ["-frames:v", frames, "-r", f"{fps:.6f}", "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
+           "-pix_fmt", "yuv420p"]
+    if kenburns and has_filter("zoompan"):
+        fill = f"scale={w * 2}:{h * 2}:force_original_aspect_ratio=increase,crop={w * 2}:{h * 2}"
+        z = 0.12 / frames     # zoom 1.0 -> 1.12 over the clip
+        moves = [(f"1+{z}*on", "iw/2-(iw/zoom/2)", "ih/2-(ih/zoom/2)"),
+                 (f"1.12-{z}*on", "iw/2-(iw/zoom/2)", "ih/2-(ih/zoom/2)"),
+                 ("1.12", f"(iw-iw/zoom)*on/{frames}", "ih/2-(ih/zoom/2)"),
+                 ("1.12", "iw/2-(iw/zoom/2)", f"(ih-ih/zoom)*(1-on/{frames})")]
+        zz, xx, yy = moves[variant % len(moves)]
+        ffmpeg("-i", src, "-vf", f"{fill},zoompan=z='{zz}':x='{xx}':y='{yy}':d={frames}:s={w}x{h}:fps={fps:.6f}",
+               *enc, dst)
+        return
+    if kenburns:          # pan across a slightly enlarged picture (no zoompan in this ffmpeg)
+        bw, bh = (int(w * 1.15) // 2) * 2, (int(h * 1.15) // 2) * 2
+        fill = f"scale={bw}:{bh}:force_original_aspect_ratio=increase,crop={bw}:{bh}"
+        moves = [("(in_w-out_w)*n/{f}", "(in_h-out_h)/2"), ("(in_w-out_w)*(1-n/{f})", "(in_h-out_h)/2"),
+                 ("(in_w-out_w)/2", "(in_h-out_h)*(1-n/{f})"), ("(in_w-out_w)/2", "(in_h-out_h)*n/{f}")]
+        xx, yy = (m.format(f=frames) for m in moves[variant % len(moves)])
+        vf = f"{fill},crop={w}:{h}:x='{xx}':y='{yy}'"
+    else:
+        vf = f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h}"
+    ffmpeg("-loop", "1", "-r", f"{fps:.6f}", "-i", src, "-vf", vf, *enc, dst)
+
+
+def plan_media(folder: Path, every: int = 8, mode: str = "beats", kenburns: bool = True,
+               shuffle: bool = False, log=print) -> List[dict]:
+    """Lay the files in media/ end to end over the song, cutting on the beat grid (or sections).
+    Pictures are rendered to clips (with a Ken Burns move) in media/_render/.
+    Writes media_plan.json: [{file, start, end, in}] in seconds. Videos start at their beginning."""
+    folder = Path(folder)
+    song, s, _ = load_project(folder)
+    files = media_files(folder)
+    if not files:
+        raise LyricVidError(f"No pictures or videos in {folder / 'media'}")
+    if shuffle:
+        random.Random(len(files)).shuffle(files)
+    beats = ensure_beats(folder, log) if mode == "beats" else {}
+    cuts = media_cut_points(song, beats, every, mode)
+    rdir = folder / "media" / "_render"
+    rdir.mkdir(exist_ok=True)
+    plan = []
+    for i, (a, b) in enumerate(zip(cuts, cuts[1:])):
+        src = files[i % len(files)]
+        dur = b - a
+        if src.suffix.lower() in IMAGE_EXT:
+            dst = rdir / f"{i:03d}_{src.stem}_{int(dur * 1000)}{'_kb' if kenburns else ''}.mp4"
+            if not dst.exists():
+                log(f"  rendering {src.name} ({dur:.1f}s){' with zoom' if kenburns else ''}...")
+                render_still(src, dst, dur, s, kenburns, i)
+            plan.append({"file": str(dst), "start": a, "end": b, "in": 0.0, "source": src.name})
+        else:
+            length = video_duration(src) or dur
+            plan.append({"file": str(src), "start": a, "end": a + min(dur, length), "in": 0.0, "source": src.name})
+    (folder / "media_plan.json").write_text(json.dumps(plan, indent=1), encoding="utf-8")
+    log(f"  planned {len(plan)} media clips from {len(files)} files")
+    return plan
+
+
+def update_settings(folder: Path, changes: dict) -> dict:
+    path = Path(folder) / "project.json"
+    proj = json.loads(path.read_text(encoding="utf-8"))
+    proj.setdefault("settings", {}).update(changes)
+    path.write_text(json.dumps(proj, indent=2, ensure_ascii=False), encoding="utf-8")
+    return {**DEFAULT_SETTINGS, **proj["settings"]}
 
 
 def load_project(folder: Path) -> tuple:
@@ -466,7 +812,8 @@ def export_all(folder: Path, log=print) -> None:
 
 
 def create_project(url: str, lyrics_text: str, out_root, audio_file=None, title=None, artist=None,
-                   timing: str = "auto", settings: Optional[dict] = None, log=print) -> Path:
+                   timing: str = "auto", settings: Optional[dict] = None, log=print,
+                   cover_file=None) -> Path:
     """Download (or take) the audio, time the lyrics, write a project folder. Returns the folder."""
     out_root = Path(out_root)
     out_root.mkdir(parents=True, exist_ok=True)
@@ -520,7 +867,7 @@ def create_project(url: str, lyrics_text: str, out_root, audio_file=None, title=
             else:
                 log("  no synced lyrics found on lrclib.net")
         if not done and timing in ("auto", "whisper"):
-            done = whisper_align(lines, audio)
+            done = whisper_align(lines, audio, log=log)
             source = "whisper"
         if not done:
             spread_evenly(lines, duration)
@@ -534,6 +881,11 @@ def create_project(url: str, lyrics_text: str, out_root, audio_file=None, title=
     (folder / "project.json").write_text(json.dumps(proj, indent=2, ensure_ascii=False), encoding="utf-8")
     (folder / "lyrics.lrc").write_text(to_lrc(song), encoding="utf-8")
     log(f"  timing source: {source}")
+    if cover_file:
+        ffmpeg("-i", cover_file, "-frames:v", "1", "-q:v", "2", folder / "cover.jpg")
+    elif info:
+        fetch_cover(info, folder, log)
+    ensure_beats(folder, log)
     export_all(folder, log)
     return folder
 
@@ -541,12 +893,15 @@ def create_project(url: str, lyrics_text: str, out_root, audio_file=None, title=
 def cmd_new(args) -> None:
     settings = {"fps": args.fps, "font": args.font, "font_size": args.font_size,
                 "media_layers": args.media_layers}
+    if args.vertical:
+        args.res = "1080x1920"
+        settings["vertical"] = True
     if args.res:
         w, h = args.res.lower().split("x")
         settings.update({"width": int(w), "height": int(h)})
     folder = create_project(args.url, Path(args.lyrics).read_text(encoding="utf-8-sig"), args.out,
                             audio_file=args.audio, title=args.title, artist=args.artist,
-                            timing=args.timing, settings=settings)
+                            timing=args.timing, settings=settings, cover_file=args.cover)
     print(f"\nDone -> {folder.resolve()}\n"
           f"  1. Check timing: open sync.html in a browser (or edit lyrics.lrc), then run\n"
           f"       python lyricvid.py build \"{folder}\"\n"
@@ -558,6 +913,38 @@ def cmd_build(args) -> None:
     if args.lrc:
         shutil.copyfile(args.lrc, folder / "lyrics.lrc")
         print(f"  using timing from {args.lrc}")
+    export_all(folder)
+
+
+def cmd_beats(args) -> None:
+    f = Path(args.project) / "beats.json"
+    if args.force:
+        f.unlink(missing_ok=True)
+    ensure_beats(Path(args.project))
+
+
+def cmd_background(args) -> None:
+    folder = Path(args.project)
+    if args.cover:
+        ffmpeg("-i", args.cover, "-frames:v", "1", "-q:v", "2", folder / "cover.jpg")
+    song, s, _ = load_project(folder)
+    if args.no_card:
+        s = update_settings(folder, {"cover_card": False})
+    out = render_background(folder, s, song.duration)
+    print(f"  wrote {out}" if out else "  no cover.jpg in the project - pass --cover <image>")
+
+
+def cmd_media(args) -> None:
+    plan_media(Path(args.project), every=args.every, mode=args.mode,
+               kenburns=not args.no_zoom, shuffle=args.shuffle)
+
+
+def cmd_words(args) -> None:
+    folder = Path(args.project)
+    song, s, audio = load_project(folder)
+    if not whisper_align(song.lines, audio, words_only=True):
+        raise LyricVidError("Word timing needs stable-ts:  pip install stable-ts")
+    (folder / "lyrics.lrc").write_text(to_lrc(song), encoding="utf-8")
     export_all(folder)
 
 
@@ -577,7 +964,32 @@ def main(argv=None) -> None:
     n.add_argument("--font", default=DEFAULT_SETTINGS["font"])
     n.add_argument("--font-size", type=int, default=DEFAULT_SETTINGS["font_size"])
     n.add_argument("--media-layers", type=int, default=2, help="empty video tracks under the lyrics")
+    n.add_argument("--vertical", action="store_true", help="9:16 for Shorts / Reels / TikTok (1080x1920)")
+    n.add_argument("--cover", help="album art image to use instead of the YouTube thumbnail")
     n.set_defaults(func=cmd_new)
+
+    bt = sub.add_parser("beats", help="detect tempo, beats and bars -> beats.json")
+    bt.add_argument("project")
+    bt.add_argument("--force", action="store_true", help="re-detect even if beats.json exists")
+    bt.set_defaults(func=cmd_beats)
+
+    bg = sub.add_parser("background", help="render background.mp4 (blurred album art)")
+    bg.add_argument("project")
+    bg.add_argument("--cover", help="use this image as the album art")
+    bg.add_argument("--no-card", action="store_true", help="only the blurred art, no sharp cover on top")
+    bg.set_defaults(func=cmd_background)
+
+    md = sub.add_parser("media", help="lay out media/ pictures and clips over the song -> media_plan.json")
+    md.add_argument("project")
+    md.add_argument("--every", type=int, default=8, help="cut every N beats (default 8 = two bars)")
+    md.add_argument("--mode", choices=["beats", "sections", "even"], default="beats")
+    md.add_argument("--no-zoom", action="store_true", help="no Ken Burns zoom on pictures")
+    md.add_argument("--shuffle", action="store_true")
+    md.set_defaults(func=cmd_media)
+
+    wd = sub.add_parser("words", help="add per-word timing for karaoke with Whisper (pip install stable-ts)")
+    wd.add_argument("project")
+    wd.set_defaults(func=cmd_words)
 
     b = sub.add_parser("build", help="regenerate the timeline files after editing lyrics.lrc")
     b.add_argument("project", help="project folder")

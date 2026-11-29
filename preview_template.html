@@ -1,0 +1,204 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LyricVid Styles</title>
+<style>
+  :root { --bg:#141519; --panel:#1e2026; --line:#30333c; --text:#e8e8ea; --dim:#8b8d96; --accent:#ff5a5f; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:14px/1.4 system-ui, sans-serif; }
+  header { padding:14px 16px; background:var(--panel); border-bottom:1px solid #000; display:flex; gap:12px; flex-wrap:wrap; align-items:center; }
+  header h1 { font-size:17px; margin:0 12px 0 0; }
+  input, select, button { background:#2a2d35; color:var(--text); border:1px solid #3a3d47; border-radius:6px; padding:6px 9px; font:inherit; }
+  input[type=text] { width:min(340px, 100%); }
+  button.primary { background:var(--accent); border-color:var(--accent); color:#fff; cursor:pointer; }
+  main { display:grid; grid-template-columns: minmax(0, 1fr) minmax(280px, 420px); gap:16px; padding:16px; }
+  @media (max-width: 900px) { main { grid-template-columns: minmax(0, 1fr); } }
+  .grid { display:grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap:14px; align-content:start; }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:8px; overflow:hidden; }
+  .card .name { padding:8px 10px; display:flex; justify-content:space-between; color:var(--dim); font-size:13px; }
+  .card .name b { color:var(--text); }
+  .stage { position:relative; width:100%; aspect-ratio:16/9; overflow:hidden;
+           background: radial-gradient(circle at 30% 30%, #3b4a6b, #1a1d29 70%); }
+  .stage.vertical { aspect-ratio:9/16; max-height:520px; margin:0 auto; }
+  .line { position:absolute; white-space:pre; text-align:center; transform:translate(-50%, -50%); }
+  .ch { display:inline-block; white-space:pre; will-change:transform, opacity; }
+  aside { display:flex; flex-direction:column; gap:8px; min-width:0; }
+  textarea { width:100%; min-height:60vh; background:#0f1014; color:#d6d7db; border:1px solid var(--line); border-radius:8px;
+             font:12px/1.45 ui-monospace, Consolas, monospace; padding:10px; resize:vertical; }
+  .err { color:#ff8a8a; min-height:1.4em; font-size:13px; }
+  .help { color:var(--dim); font-size:13px; }
+  code { background:#2a2d35; padding:1px 5px; border-radius:4px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>LyricVid styles</h1>
+  <label>Sample lyric <input type="text" id="sample" value="Lighting up the crowd tonight"></label>
+  <label>Line length <select id="len"><option>2</option><option selected>3</option><option>5</option></select> s</label>
+  <label>Speed <select id="speed"><option value="0.25">0.25x</option><option value="0.5">0.5x</option><option value="1" selected>1x</option></select></label>
+  <label><input type="checkbox" id="vertical"> Vertical 9:16</label>
+  <button id="save" class="primary">Download presets.json</button>
+</header>
+<main>
+  <div class="grid" id="grid"></div>
+  <aside>
+    <div class="help">Edit the presets below; the previews update as you type. When it looks right, download the file,
+      replace <code>presets.json</code> in the LyricVid folder and run <code>python lyricvid_templates.py install</code>.
+      The preview is close to Resolve but not exact (fonts and sizes can differ slightly).</div>
+    <div class="err" id="err"></div>
+    <textarea id="json" spellcheck="false"></textarea>
+  </aside>
+</main>
+<script>
+const START = __PRESETS__;
+const FPS = 30;
+const ta = document.getElementById('json');
+ta.value = JSON.stringify(START, null, 2);
+let cfg = START;
+
+const merged = (d, p) => ({ ...d, ...p, look: { ...(d.look || {}), ...(p.look || {}) } });
+
+// same curves as the generated Fusion splines: smooth = flat tangents (ease in/out), linear = straight
+function evalKeys(keys, f, ease) {
+  if (!keys || !keys.length) return null;
+  const k = keys.slice().sort((a, b) => a[0] - b[0]);
+  if (f <= k[0][0]) return k[0][1];
+  for (let i = 1; i < k.length; i++) {
+    if (f <= k[i][0]) {
+      const [f0, v0] = k[i - 1], [f1, v1] = k[i];
+      let u = (f - f0) / Math.max(1e-6, f1 - f0);
+      if (ease !== 'linear') u = u * u * (3 - 2 * u);
+      return v0 + (v1 - v0) * u;
+    }
+  }
+  return k[k.length - 1][1];
+}
+const lastKey = pc => Math.max(0, ...Object.entries(pc || {}).map(([k, v]) =>
+  k === 'offset' ? (v.frames || 10) : Math.max(...v.map(x => x[0]))));
+
+function estimateWords(text, frames) {
+  const ws = text.split(/\s+/).filter(Boolean), w = ws.map(x => x.length + 2), tot = w.reduce((a, b) => a + b, 0);
+  const span = Math.min(frames * 0.85, (0.55 * ws.length + 0.03 * text.length) * FPS * 0.9);
+  let acc = 0; return ws.map((x, i) => { const s = span * acc / tot; acc += w[i]; return s; });
+}
+
+const cards = [];
+function build() {
+  const grid = document.getElementById('grid');
+  grid.innerHTML = ''; cards.length = 0;
+  const vertical = document.getElementById('vertical').checked;
+  for (const raw of cfg.presets || []) {
+    const p = merged(cfg.defaults || {}, raw);
+    const card = document.createElement('div'); card.className = 'card';
+    card.innerHTML = '<div class="stage"></div><div class="name"><b></b><span></span></div>';
+    card.querySelector('b').textContent = 'LyricVid ' + p.name;
+    card.querySelector('.name span').textContent =
+      (p.type === 'karaoke' ? 'karaoke' : `stagger ${p.stagger || 0} · out ${p.out_frames ?? 8}f · ${p.ease || 'smooth'}`);
+    const stage = card.querySelector('.stage'); if (vertical) stage.classList.add('vertical');
+    grid.appendChild(card);
+    cards.push({ p, stage, line: null, chars: [] });
+  }
+  layout();
+}
+
+function layout() {
+  const text = document.getElementById('sample').value || 'Sample lyric';
+  const vertical = document.getElementById('vertical').checked;
+  for (const c of cards) {
+    const { p, stage } = c, L = p.look || {};
+    stage.innerHTML = '';
+    const W = stage.clientWidth, H = stage.clientHeight;
+    const line = document.createElement('div'); line.className = 'line';
+    const center = vertical ? [0.5, 0.30] : (L.center || [0.5, 0.18]);   // same as the panel's 9:16 placement
+    line.style.left = (center[0] * 100) + '%';
+    line.style.top = ((1 - center[1]) * 100) + '%';
+    const size = (L.size || 0.07) * W * 0.5;   // approx. Text+ Size -> font em (Size is relative to frame width)
+    line.style.fontSize = size + 'px';
+    line.style.fontFamily = `"${L.font || 'Open Sans'}", "Segoe UI", Arial, sans-serif`;
+    const st = (L.style || 'Bold').toLowerCase();
+    line.style.fontWeight = st.includes('extra') || st.includes('black') ? 800 : st.includes('bold') ? 700 : st.includes('light') ? 300 : 400;
+    line.style.fontStyle = st.includes('italic') ? 'italic' : 'normal';
+    line.style.letterSpacing = (((L.tracking || 1) - 1) * 0.5) + 'em';
+    line.style.lineHeight = (L.line_spacing || 1) * 1.1;
+    const col = L.color || [1, 1, 1];
+    const rgb = a => `rgba(${col.map(v => Math.round(v * 255)).join(',')},${a})`;
+    line.style.color = rgb(1);
+    if (L.shadow) line.style.textShadow = `${0.004 * W}px ${0.006 * H}px 0 rgba(0,0,0,.6)`;
+    if (L.outline) line.style.webkitTextStroke = `${Math.max(1, size * 0.05)}px #000`;
+    c.chars = [];
+    for (const ch of text) {
+      const s = document.createElement('span'); s.className = 'ch'; s.textContent = ch;
+      line.appendChild(s); c.chars.push(s);
+    }
+    stage.appendChild(line); c.line = line;
+    c.text = text;
+  }
+}
+
+let t0 = performance.now();
+function frame(now) {
+  const lenS = +document.getElementById('len').value, speed = +document.getElementById('speed').value;
+  const clip = Math.round(lenS * FPS), cycle = clip + Math.round(0.7 * FPS);
+  const f = Math.floor(((now - t0) / 1000) * FPS * speed) % cycle;
+  for (const c of cards) {
+    const { p } = c;
+    const visible = f < clip;
+    c.line.style.visibility = visible ? 'visible' : 'hidden';
+    if (!visible) continue;
+    if (p.type === 'karaoke') {
+      const hi = p.highlight_color || [1, .84, .2], dim = p.dim_color || [1, 1, 1], da = p.dim_alpha ?? .45;
+      const starts = estimateWords(c.text, clip);
+      const spans = [...c.text.matchAll(/\S+/g)].map(m => [m.index, m.index + m[0].length]);
+      let end = 0;                       // fraction of characters highlighted, as the panel keys it
+      for (let i = 0; i < spans.length; i++) {
+        const a = starts[i], b = i + 1 < starts.length ? starts[i + 1] : Math.min(clip - 2, a + 0.8 * FPS);
+        if (f >= a) end = f >= b ? spans[i][1] : spans[i][0] + (spans[i][1] - spans[i][0]) * (f - a) / Math.max(1, b - a);
+      }
+      const fade = Math.min(1, f / 4, (clip - 1 - f) / 6);
+      c.chars.forEach((s, i) => {
+        s.style.color = i < Math.floor(end)
+          ? `rgb(${hi.map(v => v * 255).join(',')})` : `rgba(${dim.map(v => v * 255).join(',')},${da})`;
+        s.style.opacity = Math.max(0, fade); s.style.transform = '';
+      });
+      continue;
+    }
+    const pc = p.per_char || {}, ease = p.ease || 'smooth', stagger = +(p.stagger || 0);
+    const outF = +(p.out_frames ?? 8);
+    const fadeOut = f >= clip - 1 - outF ? evalKeys([[0, 1], [outF, 0]], f - (clip - 1 - outF), 'smooth') : 1;
+    const W = c.stage.clientWidth, H = c.stage.clientHeight;
+    c.chars.forEach((s, i) => {
+      const tc = f - i * stagger;
+      const op = pc.opacity ? evalKeys(pc.opacity, tc, ease) : 1;
+      const sc = pc.scale ? evalKeys(pc.scale, tc, ease) : 1;
+      const rot = pc.rotation ? evalKeys(pc.rotation, tc, ease) : 0;
+      let dx = 0, dy = 0;
+      if (pc.offset) {
+        const d = evalKeys([[0, 0], [pc.offset.frames || 10, 1]], tc, ease);
+        dx = pc.offset.from[0] * (1 - d) * W; dy = -pc.offset.from[1] * (1 - d) * H;
+      }
+      s.style.opacity = Math.max(0, Math.min(1, op)) * fadeOut;
+      s.style.transform = `translate(${dx}px, ${dy}px) rotate(${-rot}deg) scale(${sc})`;
+    });
+  }
+  requestAnimationFrame(frame);
+}
+
+ta.addEventListener('input', () => {
+  try { cfg = JSON.parse(ta.value); document.getElementById('err').textContent = ''; build(); }
+  catch (e) { document.getElementById('err').textContent = 'JSON error: ' + e.message; }
+});
+for (const id of ['sample', 'vertical']) document.getElementById(id).addEventListener('input', build);
+document.getElementById('len').addEventListener('change', () => { t0 = performance.now(); });
+window.addEventListener('resize', layout);
+document.getElementById('save').onclick = () => {
+  const url = URL.createObjectURL(new Blob([JSON.stringify(cfg, null, 2) + '\n'], { type: 'application/json' }));
+  Object.assign(document.createElement('a'), { href: url, download: 'presets.json' }).click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+};
+build();
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>

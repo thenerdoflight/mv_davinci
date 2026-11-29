@@ -55,7 +55,7 @@ const a = document.getElementById('a');
 a.src = DATA.audio;
 document.getElementById('title').textContent = (DATA.artist ? DATA.artist + ' - ' : '') + DATA.title;
 
-let items = DATA.lines.map((l, i) => ({ text: l.text, t: l.t, section: l.section, id: i }));
+let items = DATA.lines.map((l, i) => ({ text: l.text, t: l.t, section: l.section, words: l.words || null, id: i }));
 let cursor = 0, undo = [];
 
 const fmt = t => t == null ? '--:--.--' :
@@ -97,8 +97,11 @@ function scrollToCursor() {
 function stamp() {
   const L = lyrics();
   if (cursor >= L.length) return;
-  undo.push({ kind: 'stamp', it: L[cursor], old: L[cursor].t, cursor });
-  L[cursor].t = +a.currentTime.toFixed(2);
+  const it = L[cursor], now = +a.currentTime.toFixed(2);
+  undo.push({ kind: 'stamp', it, old: it.t, oldWords: it.words, cursor });
+  // word times (karaoke) move along with the line; without an old time they can't be trusted
+  it.words = (it.words && it.t != null) ? it.words.map(([t, w]) => [+(t + now - it.t).toFixed(2), w]) : null;
+  it.t = now;
   cursor++;
   render(); scrollToCursor();
 }
@@ -110,7 +113,7 @@ function addBreak() {
 
 function doUndo() {
   const u = undo.pop(); if (!u) return;
-  if (u.kind === 'stamp') { u.it.t = u.old; cursor = u.cursor; }
+  if (u.kind === 'stamp') { u.it.t = u.old; u.it.words = u.oldWords; cursor = u.cursor; }
   else items = items.filter(x => x !== u.it);
   render(); scrollToCursor();
 }
@@ -120,7 +123,9 @@ function toLrc() {
   for (const it of sorted()) {
     if (it.t == null) continue;
     if (it.section) out.push('', '; ' + it.section);
-    out.push('[' + fmt(it.t) + ']' + it.text);
+    const body = (it.text && it.words && it.words.length)
+      ? it.words.map(([t, w]) => '<' + fmt(t) + '>' + w).join(' ') : it.text;
+    out.push('[' + fmt(it.t) + ']' + body);
   }
   return out.join('\n') + '\n';
 }
@@ -135,7 +140,12 @@ document.getElementById('dl').onclick = () => {
 document.getElementById('play').onclick = () => a.paused ? a.play() : a.pause();
 document.getElementById('speed').onchange = e => a.playbackRate = +e.target.value;
 document.querySelectorAll('[data-n]').forEach(b => b.onclick = () => {
-  const n = +b.dataset.n; items.forEach(it => { if (it.t != null) it.t = Math.max(0, +(it.t + n).toFixed(2)); }); render();
+  const n = +b.dataset.n;
+  items.forEach(it => {
+    if (it.t != null) it.t = Math.max(0, +(it.t + n).toFixed(2));
+    if (it.words) it.words = it.words.map(([t, w]) => [Math.max(0, +(t + n).toFixed(2)), w]);
+  });
+  render();
 });
 
 window.addEventListener('keydown', e => {

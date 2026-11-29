@@ -1,3 +1,4 @@
 yt-dlp>=2024.1.0
+numpy            # beat detection
 # Optional, for automatic alignment when lrclib.net has no synced lyrics (large download):
 # stable-ts

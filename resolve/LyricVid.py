@@ -2,10 +2,12 @@
 # Installed by:  python lyricvid_templates.py install
 #
 # Builds a lyric-video timeline inside Resolve:
-#   V1 Background | V2..Vn Media layers | top track "Lyrics" (one animated title per line)
-#   A1 the song, timeline markers at each section.
-# "Update lyrics" re-times only the Lyrics track, so pictures/videos you already added stay put.
+#   V1 Background (blurred album art) | V2..Vn Media (your pictures/clips, cut on the beat)
+#   "Next line" (small preview of the coming lyric) | "Lyrics" (one animated title per line)
+#   A1 the song, with section markers on the timeline and beat/bar markers on the song clip.
+# Every part can be redone on its own, so media you placed by hand is never thrown away.
 import os
+import re
 import sys
 import traceback
 
@@ -15,8 +17,8 @@ if LYRICVID_HOME not in sys.path:
 
 import lyricvid as LV  # noqa: E402
 
-LYRIC_TRACK = "Lyrics"
-MARKER_COLOR = "Sky"
+LYRIC_TRACK, NEXT_TRACK, BG_TRACK = "Lyrics", "Next line", "Background"
+SECTION_COLOR, BAR_COLOR, BEAT_COLOR = "Sky", "Cream", "Sand"
 
 
 # --------------------------------------------------------------------------- Resolve handles
@@ -43,8 +45,12 @@ def project():
     return resolve.GetProjectManager().GetCurrentProject()
 
 
+def pool():
+    return project().GetMediaPool()
+
+
 def all_pool_clips(folder=None):
-    folder = folder or project().GetMediaPool().GetRootFolder()
+    folder = folder or pool().GetRootFolder()
     for c in folder.GetClipList() or []:
         yield c
     for sub in folder.GetSubFolderList() or []:
@@ -52,54 +58,85 @@ def all_pool_clips(folder=None):
 
 
 def title_templates():
-    """Fusion titles sitting in the Media Pool (the AppendToTimeline route needs one)."""
+    """Fusion titles sitting in the Media Pool (placing titles at exact times needs one)."""
     out = []
     for c in all_pool_clips():
         try:
-            typ = (c.GetClipProperty("Type") or "")
+            typ = (c.GetClipProperty("Type") or "").lower()
         except Exception:
             typ = ""
-        if "title" in typ.lower() or "fusion" in typ.lower() or "generator" in typ.lower():
+        if "title" in typ or "fusion" in typ or "generator" in typ:
             out.append(c)
     out.sort(key=lambda c: (not c.GetName().startswith("LyricVid"), c.GetName()))
     return out
 
 
 def installed_template_names():
-    d = os.path.join(LYRICVID_HOME, "templates")
     try:
-        return sorted(f[:-8] for f in os.listdir(d) if f.endswith(".setting"))
+        return sorted(f[:-8] for f in os.listdir(os.path.join(LYRICVID_HOME, "templates")) if f.endswith(".setting"))
     except OSError:
         return []
 
 
 def template_from_effects(name):
     """Try to get a Media Pool item for an installed title without the user dragging it in."""
-    p = project()
-    mp = p.GetMediaPool()
+    p, mp = project(), pool()
     keep = p.GetCurrentTimeline()
     tmp = mp.CreateEmptyTimeline("_lyricvid_tmp")
     if not tmp:
         return None
     p.SetCurrentTimeline(tmp)
-    mpi = None
     try:
         item = tmp.InsertFusionTitleIntoTimeline(name)
-        mpi = item.GetMediaPoolItem() if item else None
+        return item.GetMediaPoolItem() if item else None
     finally:
         if keep:
             p.SetCurrentTimeline(keep)
         mp.DeleteTimelines([tmp])
-    return mpi
 
 
-# --------------------------------------------------------------------------- timeline building
+def find_pool_title(name):
+    for c in title_templates():
+        if c.GetName().lower() == name.lower():
+            return c
+    return None
+
+
+def import_files(paths):
+    """Import (or reuse) files in the Media Pool; returns {path: MediaPoolItem}."""
+    want = {os.path.normcase(os.path.abspath(p)): p for p in paths}
+    found = {}
+    for c in all_pool_clips():
+        try:
+            fp = c.GetClipProperty("File Path")
+        except Exception:
+            fp = ""
+        key = os.path.normcase(os.path.abspath(fp)) if fp else None
+        if key in want:
+            found[want[key]] = c
+    missing = [p for p in paths if p not in found]
+    if missing:
+        for c in pool().ImportMedia(missing) or []:
+            key = os.path.normcase(os.path.abspath(c.GetClipProperty("File Path")))
+            if key in want:
+                found[want[key]] = c
+    return found
+
+
+# --------------------------------------------------------------------------- timeline helpers
 
 def fps_of(tl):
     try:
         return float(tl.GetSetting("timelineFrameRate"))
     except Exception:
         return 30.0
+
+
+def clip_fps(mpi, default):
+    try:
+        return float(mpi.GetClipProperty("FPS")) or default
+    except Exception:
+        return default
 
 
 def wrap(text, limit):
@@ -111,21 +148,6 @@ def wrap(text, limit):
     return text if cut <= 0 else text[:cut] + "\n" + text[cut + 1:]
 
 
-def set_clip_text(item, text):
-    comp = item.GetFusionCompByIndex(1)
-    if not comp:
-        return False
-    followers = list((comp.GetToolList(False, "StyledTextFollower") or {}).values())
-    if followers:
-        for f in followers:
-            f.SetInput("Text", text)
-        return True
-    tps = list((comp.GetToolList(False, "TextPlus") or {}).values())
-    for t in tps:
-        t.SetInput("StyledText", text)
-    return bool(tps)
-
-
 def find_track(tl, name):
     for k in range(1, tl.GetTrackCount("video") + 1):
         if tl.GetTrackName("video", k) == name:
@@ -133,72 +155,305 @@ def find_track(tl, name):
     return None
 
 
-def place_lyrics(tl, template, song, settings, opts, log):
-    track = find_track(tl, LYRIC_TRACK)
-    if track is None:
-        tl.AddTrack("video")
-        track = tl.GetTrackCount("video")
-        tl.SetTrackName("video", track, LYRIC_TRACK)
-    old = tl.GetItemListInTrack("video", track) or []
-    if old:
-        tl.DeleteClips(old, False)
-    tl.DeleteMarkersByColor(MARKER_COLOR)
+def ensure_track(tl, name, below=None):
+    k = find_track(tl, name)
+    if k:
+        return k
+    if below and find_track(tl, below):
+        idx = find_track(tl, below)
+        if tl.AddTrack("video", {"index": idx}) and tl.GetTrackName("video", idx) != below:
+            tl.SetTrackName("video", idx, name)
+            return idx
+    tl.AddTrack("video")
+    k = tl.GetTrackCount("video")
+    tl.SetTrackName("video", k, name)
+    return k
 
-    fps, t0 = fps_of(tl), tl.GetStartFrame()
-    events = LV.timed_events(song, settings)
-    mp = project().GetMediaPool()
-    placed = 0
-    for n, (a, b, text) in enumerate(events, 1):
-        fa, fb = int(round(a * fps)), int(round(b * fps))
-        if fb - fa < 2:
+
+def clear_track(tl, k, only_from=None):
+    items = tl.GetItemListInTrack("video", k) or []
+    if only_from:
+        keep = []
+        for it in items:
+            mpi = it.GetMediaPoolItem()
+            fp = (mpi.GetClipProperty("File Path") if mpi else "") or ""
+            if not os.path.normcase(fp).startswith(os.path.normcase(only_from)):
+                keep.append(it)
+        items = [it for it in items if it not in keep]
+    if items:
+        tl.DeleteClips(items, False)
+
+
+def comp_of(item):
+    try:
+        return item.GetFusionCompByIndex(1)
+    except Exception:
+        return None
+
+
+def tools_of(comp, reg_id):
+    try:
+        return list((comp.GetToolList(False, reg_id) or {}).values())
+    except Exception:
+        return []
+
+
+def set_clip_text(item, text):
+    comp = comp_of(item)
+    if not comp:
+        return False
+    followers = tools_of(comp, "StyledTextFollower")
+    for f in followers:
+        f.SetInput("Text", text)
+    if followers:
+        return True
+    tps = tools_of(comp, "TextPlus")
+    for t in tps:                      # karaoke: both layers carry the text
+        t.SetInput("StyledText", text)
+    return bool(tps)
+
+
+def style_clip(item, center=None, size_mul=None, alpha=None):
+    """Position/size/opacity overrides on the title's main Text+ (next-line preview, vertical)."""
+    comp = comp_of(item)
+    if not comp:
+        return
+    tps = tools_of(comp, "TextPlus")
+    main = comp.FindTool("LyricText") or (tps[0] if tps else None)
+    if not main:
+        return
+    if center:
+        main.SetInput("Center", {1: center[0], 2: center[1]})
+    if size_mul:
+        try:
+            main.SetInput("Size", float(main.GetInput("Size")) * size_mul)
+        except Exception:
+            pass
+    if alpha is not None:
+        for t in tps:
+            t.SetInput("Alpha1", alpha)
+
+
+def key_karaoke(item, line, shown, fps, frames, highlight=True):
+    """Key the karaoke highlight ('End' = fraction of characters shown) to each word's start time."""
+    comp = comp_of(item)
+    hl = comp.FindTool("LyricHighlight") if comp else None
+    if not hl:
+        return False
+    base = int(comp.GetAttrs().get("COMPN_RenderStart", 0) or 0)
+    comp.Lock()
+    try:
+        hl.AddModifier("End", "BezierSpline")
+        if not highlight:
+            hl.SetInput("End", 0.0, base)
+        else:
+            total = max(1, len(shown))
+            spans = [m.span() for m in re.finditer(r"\S+", shown)]
+            words = line["words"]
+            keys = {0: 0.0}
+            for k, (t, _w) in enumerate(words[:len(spans)]):
+                a = max(0, int(round((t - line["start"]) * fps)))
+                nxt = words[k + 1][0] if k + 1 < len(words) else min(line["end"], t + 0.8)
+                b = max(a + 1, min(frames - 2, int(round((nxt - line["start"]) * fps))))
+                keys[a] = spans[k][0] / total
+                keys[b] = spans[k][1] / total
+            if spans:
+                keys[max(keys) + 1] = 1.0
+            for f in sorted(keys):
+                hl.SetInput("End", keys[f], base + f)
+        merge = comp.FindTool("LyricMerge")
+        if merge and frames > 12:
+            merge.AddModifier("Blend", "BezierSpline")
+            for f, v in ((0, 0.0), (4, 1.0), (frames - 7, 1.0), (frames - 1, 0.0)):
+                merge.SetInput("Blend", v, base + f)
+    finally:
+        comp.Unlock()
+    return True
+
+
+# --------------------------------------------------------------------------- building blocks
+
+def parse_section_styles(text):
+    """'Chorus=LyricVid Big Center; Verse=LyricVid Rise' -> [('chorus', name), ...]"""
+    out = []
+    for part in re.split(r"[;\n]", text or ""):
+        if "=" in part:
+            k, v = part.split("=", 1)
+            if k.strip() and v.strip():
+                out.append((k.strip().lower(), v.strip()))
+    return out
+
+
+def resolve_section_templates(styles, default, log):
+    cache = {}
+    for _, name in styles:
+        if name in cache:
             continue
-        shown = text.upper() if opts["upper"] else text
-        shown = wrap(shown, opts["wrap"])
-        items = mp.AppendToTimeline([{"mediaPoolItem": template, "startFrame": 0, "endFrame": fb - fa - 1,
-                                      "trackIndex": track, "recordFrame": t0 + fa}])
+        mpi = find_pool_title(name)
+        if not mpi and name in installed_template_names():
+            try:
+                mpi = template_from_effects(name)
+            except Exception:
+                mpi = None
+        if not mpi:
+            log(f"  section style '{name}' is not in the Media Pool - using the main style instead")
+        cache[name] = mpi or default
+    return cache
+
+
+def place_lyrics(tl, template, song, settings, o, log):
+    styles = parse_section_styles(o["sections"])
+    by_name = resolve_section_templates(styles, template, log)
+
+    def template_for(section):
+        sec = (section or "").lower()
+        for prefix, name in styles:
+            if sec.startswith(prefix):
+                return by_name[name]
+        return template
+
+    lyr = ensure_track(tl, LYRIC_TRACK)
+    clear_track(tl, lyr)
+    nxt_track = find_track(tl, NEXT_TRACK)
+    if o["next_line"]:
+        nxt_track = ensure_track(tl, NEXT_TRACK, below=LYRIC_TRACK)
+        lyr = find_track(tl, LYRIC_TRACK)
+    if nxt_track:
+        clear_track(tl, nxt_track)
+    tl.DeleteMarkersByColor(SECTION_COLOR)
+
+    vertical = settings.get("height", 1080) > settings.get("width", 1920)
+    center = o.get("center") or ((0.5, 0.30) if vertical else None)
+    fps, t0 = fps_of(tl), tl.GetStartFrame()
+    lines = LV.timed_lines(song, settings)
+    mp = pool()
+    placed = 0
+    for n, line in enumerate(lines, 1):
+        fa, fb = int(round(line["start"] * fps)), int(round(line["end"] * fps))
+        frames = fb - fa
+        if frames < 2:
+            continue
+        shown = wrap(line["text"].upper() if o["upper"] else line["text"], o["wrap"])
+        tpl = template_for(line["section"])
+        items = mp.AppendToTimeline([{"mediaPoolItem": tpl, "startFrame": 0, "endFrame": frames - 1,
+                                      "trackIndex": lyr, "recordFrame": t0 + fa}])
         if not items:
-            log(f"could not place line {n}")
+            log(f"  could not place line {n}")
             continue
         it = items[0]
         set_clip_text(it, shown)
+        key_karaoke(it, line, shown, fps, frames)
+        if center:
+            style_clip(it, center=center)
         try:
-            it.SetName(f"{n:03d} {text[:40]}")
+            it.SetName(f"{n:03d} {line['text'][:40]}")
         except Exception:
             pass
+        if o["next_line"] and line["next"] and (line["next_gap"] or 0) < 3:
+            nshown = wrap(line["next"].upper() if o["upper"] else line["next"], o["wrap"])
+            pv = mp.AppendToTimeline([{"mediaPoolItem": tpl, "startFrame": 0, "endFrame": frames - 1,
+                                       "trackIndex": nxt_track, "recordFrame": t0 + fa}])
+            if pv:
+                set_clip_text(pv[0], nshown)
+                key_karaoke(pv[0], line, nshown, fps, frames, highlight=False)
+                c = center or (0.5, 0.18)
+                style_clip(pv[0], center=(c[0], c[1] - (0.07 if not vertical else 0.05)), size_mul=0.6, alpha=0.5)
         placed += 1
         if n % 10 == 0:
-            log(f"placed {n}/{len(events)} lines...")
+            log(f"  placed {n}/{len(lines)} lines...")
     for t, label in LV.section_markers(song):
-        tl.AddMarker(int(round(t * fps)), MARKER_COLOR, label, "", 1)
+        tl.AddMarker(int(round(t * fps)), SECTION_COLOR, label, "", 1)
     return placed
 
 
-def build_timeline(folder, template, opts, log):
-    song, settings, audio = LV.load_project(folder)
-    p = project()
-    mp = p.GetMediaPool()
-    root = mp.GetRootFolder()
-    name = f"{song.artist} - {song.title}".strip(" -") or "Lyric Video"
-    mp.SetCurrentFolder(mp.AddSubFolder(root, f"LyricVid - {name}") or root)
-    clips = mp.ImportMedia([str(audio)])
-    if not clips:
-        raise RuntimeError(f"Resolve could not import {audio}")
-    song_clip = clips[0]
+def song_item(tl):
+    items = tl.GetItemListInTrack("audio", 1) or []
+    return items[0] if items else None
 
-    tl = mp.CreateEmptyTimeline(f"{name} (lyric video)")
-    if not tl:
-        tl = mp.CreateEmptyTimeline(f"{name} (lyric video {os.getpid()})")
+
+def add_beat_markers(tl, folder, mode, log):
+    it = song_item(tl)
+    if not it or mode == "none":
+        return
+    beats = LV.ensure_beats(folder, log)
+    it.DeleteMarkersByColor(BAR_COLOR)
+    it.DeleteMarkersByColor(BEAT_COLOR)
+    fps = fps_of(tl)
+    for t in beats.get("bars", []):
+        it.AddMarker(int(round(t * fps)), BAR_COLOR, "Bar", "", 1)
+    if mode == "beats":
+        bars = set(round(b, 3) for b in beats.get("bars", []))
+        for t in beats.get("beats", []):
+            if round(t, 3) not in bars:
+                it.AddMarker(int(round(t * fps)), BEAT_COLOR, "Beat", "", 1)
+    log(f"  beat markers on the song clip (~{beats.get('tempo', 0):.0f} BPM)")
+
+
+def add_background(tl, folder, settings, song, log):
+    path = os.path.join(folder, "background.mp4")
+    if not os.path.exists(path):
+        if not LV.render_background(folder, settings, song.duration, log):
+            log("  no album art (cover.jpg) in the project - background skipped")
+            return
+    mpi = import_files([path]).get(path)
+    k = ensure_track(tl, BG_TRACK)
+    clear_track(tl, k, only_from=folder)
+    fps = fps_of(tl)
+    pool().AppendToTimeline([{"mediaPoolItem": mpi, "startFrame": 0,
+                              "endFrame": int(song.duration * clip_fps(mpi, fps)) - 1, "trackIndex": k,
+                              "recordFrame": tl.GetStartFrame()}])
+    log("  album art background placed on V1")
+
+
+def add_media(tl, folder, o, log):
+    plan = LV.plan_media(folder, every=o["every"], mode=o["media_mode"], kenburns=o["kenburns"],
+                         shuffle=o["shuffle"], log=log)
+    pool_items = import_files(sorted(set(p["file"] for p in plan)))
+    k = ensure_track(tl, "Media 1")
+    clear_track(tl, k, only_from=os.path.join(folder, "media"))
+    fps, t0 = fps_of(tl), tl.GetStartFrame()
+    infos = []
+    for p in plan:
+        mpi = pool_items.get(p["file"])
+        if not mpi:
+            continue
+        cf = clip_fps(mpi, fps)
+        rec_a, rec_b = int(round(p["start"] * fps)), int(round(p["end"] * fps))   # no 1-frame overlaps
+        a = int(round(p["in"] * cf))
+        infos.append({"mediaPoolItem": mpi, "startFrame": a,
+                      "endFrame": a + max(1, int(round((rec_b - rec_a) * cf / fps))) - 1,
+                      "trackIndex": k, "recordFrame": t0 + rec_a})
+    placed = pool().AppendToTimeline(infos) or []
+    log(f"  placed {len(placed)} media clips on 'Media 1' (cut every {o['every']} beats)")
+
+
+def load(folder):
+    return LV.load_project(folder)
+
+
+def build_timeline(folder, template, o, log):
+    if o["vertical"]:
+        LV.update_settings(folder, {"width": 1080, "height": 1920, "vertical": True})
+    song, settings, audio = load(folder)
+    p, mp = project(), pool()
+    name = f"{song.artist} - {song.title}".strip(" -") or "Lyric Video"
+    mp.SetCurrentFolder(mp.AddSubFolder(mp.GetRootFolder(), f"LyricVid - {name}") or mp.GetRootFolder())
+    song_clip = import_files([str(audio)]).get(str(audio))
+    if not song_clip:
+        raise RuntimeError(f"Resolve could not import {audio}")
+
+    tl = mp.CreateEmptyTimeline(f"{name} (lyric video)") or mp.CreateEmptyTimeline(f"{name} ({os.getpid()})")
     p.SetCurrentTimeline(tl)
     tl.SetSetting("useCustomSettings", "1")
     tl.SetSetting("timelineResolutionWidth", str(settings["width"]))
     tl.SetSetting("timelineResolutionHeight", str(settings["height"]))
     if not tl.SetSetting("timelineFrameRate", str(settings["fps"])):
-        log(f"note: kept the project's frame rate ({tl.GetSetting('timelineFrameRate')} fps)")
+        log(f"  note: kept the project's frame rate ({tl.GetSetting('timelineFrameRate')} fps)")
 
-    layers = int(opts["layers"])
+    layers = int(o["layers"])
     while tl.GetTrackCount("video") < layers + 1:
         tl.AddTrack("video")
-    tl.SetTrackName("video", 1, "Background")
+    tl.SetTrackName("video", 1, BG_TRACK)
     for k in range(2, layers + 2):
         tl.SetTrackName("video", k, f"Media {k - 1}")
     tl.SetTrackName("audio", 1, "Song")
@@ -207,57 +462,98 @@ def build_timeline(folder, template, opts, log):
     mp.AppendToTimeline([{"mediaPoolItem": song_clip, "startFrame": 0,
                           "endFrame": int(song.duration * fps) - 1, "mediaType": 2,
                           "trackIndex": 1, "recordFrame": tl.GetStartFrame()}])
-    n = place_lyrics(tl, template, song, settings, opts, log)
-    log(f"Done: timeline '{tl.GetName()}' with {n} lyric clips.")
+    n = place_lyrics(tl, template, song, settings, o, log)
+    log(f"  {n} lyric clips")
+    step(lambda: add_beat_markers(tl, folder, o["beat_markers"], log), log)
+    if o["background"]:
+        step(lambda: add_background(tl, folder, settings, song, log), log)
+    if o["media"]:
+        step(lambda: add_media(tl, folder, o, log), log)
+    log(f"Done: timeline '{tl.GetName()}'.")
 
 
-def update_timeline(folder, template, opts, log):
+def current_lyric_timeline():
     tl = project().GetCurrentTimeline()
     if not tl or find_track(tl, LYRIC_TRACK) is None:
         raise RuntimeError("Open the lyric-video timeline first (it needs a track named 'Lyrics').")
-    song, settings, _ = LV.load_project(folder)
-    n = place_lyrics(tl, template, song, settings, opts, log)
-    log(f"Updated {n} lyric clips on '{tl.GetName()}'. Your other tracks were not touched.")
+    return tl
+
+
+def step(fn, log):
+    """Run an optional part; a failure there shouldn't lose the rest of the build."""
+    try:
+        fn()
+    except Exception as e:
+        log(f"  skipped: {e}")
+        print(traceback.format_exc())
 
 
 # --------------------------------------------------------------------------- UI
 
 ui = fu.UIManager
 disp = bmd.UIDispatcher(ui)
-W = 560
 
-win = disp.AddWindow({"ID": "LyricVidWin", "WindowTitle": "LyricVid", "Geometry": [200, 120, W, 700]}, ui.VGroup([
+
+def row(label, *widgets, lw=0.28):
+    return ui.HGroup({"Weight": 0}, [ui.Label({"Text": label, "Weight": lw})] + list(widgets))
+
+
+win = disp.AddWindow({"ID": "LyricVidWin", "WindowTitle": "LyricVid", "Geometry": [160, 60, 600, 900]}, ui.VGroup([
     ui.Label({"Text": "<b>1. Song</b> - new from a link, or open an existing LyricVid folder", "Weight": 0}),
-    ui.HGroup({"Weight": 0}, [ui.Label({"Text": "YouTube Music URL", "Weight": 0.25}),
-                              ui.LineEdit({"ID": "Url", "Weight": 0.75})]),
-    ui.Label({"Text": "Lyrics (one line per lyric; [Chorus] / blank lines become markers)", "Weight": 0}),
-    ui.TextEdit({"ID": "Lyrics", "Weight": 1}),
+    row("YouTube Music URL", ui.LineEdit({"ID": "Url", "Weight": 0.72})),
+    ui.Label({"Text": "Lyrics - one line per lyric; [Chorus] / blank lines become sections", "Weight": 0}),
+    ui.TextEdit({"ID": "Lyrics", "Weight": 0.6}),
     ui.HGroup({"Weight": 0}, [ui.Button({"ID": "Create", "Text": "Download && time lyrics"})]),
-    ui.HGroup({"Weight": 0}, [ui.Label({"Text": "Project folder", "Weight": 0.25}),
-                              ui.LineEdit({"ID": "Folder", "Weight": 0.6}),
-                              ui.Button({"ID": "Browse", "Text": "Browse...", "Weight": 0.15})]),
-    ui.Label({"Text": "<b>2. Look</b> - the title used for every lyric", "Weight": 0}),
-    ui.HGroup({"Weight": 0}, [ui.Label({"Text": "Installed style", "Weight": 0.25}),
-                              ui.ComboBox({"ID": "Style", "Weight": 0.55}),
-                              ui.Button({"ID": "UseStyle", "Text": "Use", "Weight": 0.2})]),
-    ui.HGroup({"Weight": 0}, [ui.Label({"Text": "Media Pool title", "Weight": 0.25}),
-                              ui.ComboBox({"ID": "Template", "Weight": 0.55}),
-                              ui.Button({"ID": "Refresh", "Text": "Refresh", "Weight": 0.2})]),
+    row("Project folder", ui.LineEdit({"ID": "Folder", "Weight": 0.57}),
+        ui.Button({"ID": "Browse", "Text": "Browse...", "Weight": 0.15})),
+
+    ui.Label({"Text": "<b>2. Look</b>", "Weight": 0}),
+    row("Installed style", ui.ComboBox({"ID": "Style", "Weight": 0.52}),
+        ui.Button({"ID": "UseStyle", "Text": "Add to pool", "Weight": 0.2})),
+    row("Main style (pool)", ui.ComboBox({"ID": "Template", "Weight": 0.52}),
+        ui.Button({"ID": "Refresh", "Text": "Refresh", "Weight": 0.2})),
     ui.Label({"ID": "Hint", "WordWrap": True, "Weight": 0, "Text":
-              "Any Fusion title in the Media Pool works, including one you styled yourself. "
-              "If 'Use' can't add a style automatically, drag it from Effects > Titles > LyricVid "
-              "into the Media Pool once, then press Refresh."}),
+              "Titles are placed from the Media Pool. 'Add to pool' tries to do it for you; if it can't, "
+              "drag the style from Effects > Titles > LyricVid into the Media Pool and press Refresh. "
+              "Your own styled Text+ works too."}),
+    row("Section styles", ui.LineEdit({"ID": "Sections", "Weight": 0.72,
+                                       "PlaceholderText": "Chorus=LyricVid Big Center; Bridge=LyricVid Spin In"})),
     ui.HGroup({"Weight": 0}, [
         ui.CheckBox({"ID": "Upper", "Text": "UPPERCASE"}),
+        ui.CheckBox({"ID": "NextLine", "Text": "Show next line", "Checked": True}),
+        ui.CheckBox({"ID": "Vertical", "Text": "Vertical 9:16"}),
         ui.Label({"Text": "Wrap after", "Weight": 0}), ui.SpinBox({"ID": "Wrap", "Minimum": 0, "Maximum": 200, "Value": 32}),
-        ui.Label({"Text": "chars   Media layers", "Weight": 0}), ui.SpinBox({"ID": "Layers", "Minimum": 0, "Maximum": 8, "Value": 2})]),
-    ui.Label({"Text": "<b>3. Build</b>", "Weight": 0}),
+    ]),
+
+    ui.Label({"Text": "<b>3. Music &amp; media</b>", "Weight": 0}),
+    ui.HGroup({"Weight": 0}, [
+        ui.Label({"Text": "Beat markers", "Weight": 0}), ui.ComboBox({"ID": "BeatMarkers"}),
+        ui.CheckBox({"ID": "Background", "Text": "Album art background", "Checked": True}),
+        ui.Label({"Text": "Media layers", "Weight": 0}), ui.SpinBox({"ID": "Layers", "Minimum": 1, "Maximum": 8, "Value": 2}),
+    ]),
+    ui.HGroup({"Weight": 0}, [
+        ui.CheckBox({"ID": "Media", "Text": "Auto-place media/ folder", "Checked": True}),
+        ui.Label({"Text": "cut every", "Weight": 0}), ui.SpinBox({"ID": "Every", "Minimum": 1, "Maximum": 64, "Value": 8}),
+        ui.ComboBox({"ID": "MediaMode"}),
+        ui.CheckBox({"ID": "KenBurns", "Text": "Zoom/pan pictures", "Checked": True}),
+        ui.CheckBox({"ID": "Shuffle", "Text": "Shuffle"}),
+    ]),
+
+    ui.Label({"Text": "<b>4. Build</b>", "Weight": 0}),
     ui.HGroup({"Weight": 0}, [ui.Button({"ID": "Build", "Text": "Build new timeline"}),
-                              ui.Button({"ID": "Update", "Text": "Update lyrics in current timeline"})]),
-    ui.TextEdit({"ID": "Log", "ReadOnly": True, "Weight": 0.6}),
+                              ui.Button({"ID": "Update", "Text": "Re-time lyrics"})]),
+    ui.HGroup({"Weight": 0}, [ui.Button({"ID": "DoMedia", "Text": "Redo media"}),
+                              ui.Button({"ID": "DoBg", "Text": "Redo background"}),
+                              ui.Button({"ID": "DoBeats", "Text": "Redo beat markers"}),
+                              ui.Button({"ID": "OpenFolder", "Text": "Open folder"})]),
+    ui.TextEdit({"ID": "Log", "ReadOnly": True, "Weight": 0.5}),
 ]))
 itm = win.GetItems()
 pool_titles = []
+for t in ("bars", "beats", "none"):
+    itm["BeatMarkers"].AddItem(t)
+for t in ("beats", "sections", "even"):
+    itm["MediaMode"].AddItem(t)
 
 
 def log(msg):
@@ -268,11 +564,15 @@ def log(msg):
 def refresh(ev=None):
     global pool_titles
     pool_titles = title_templates()
+    current = itm["Template"].CurrentText
     itm["Template"].Clear()
     for c in pool_titles:
         itm["Template"].AddItem(c.GetName())
     if not pool_titles:
         itm["Template"].AddItem("(no titles in the Media Pool yet)")
+    names = [c.GetName() for c in pool_titles]
+    if current in names:
+        itm["Template"].CurrentIndex = names.index(current)
 
 
 def use_style(ev=None):
@@ -285,11 +585,8 @@ def use_style(ev=None):
         mpi = template_from_effects(name)
     except Exception as e:
         log(f"  {e}")
-    if mpi:
-        log("  done.")
-    else:
-        log("  Resolve didn't allow that from a script. Drag it from Effects > Titles > LyricVid "
-            "into the Media Pool, then press Refresh.")
+    log("  done." if mpi else "  Resolve didn't allow that from a script. Drag it from Effects > Titles > "
+                              "LyricVid into the Media Pool, then press Refresh.")
     refresh()
 
 
@@ -297,11 +594,16 @@ def selected_template():
     i = itm["Template"].CurrentIndex
     if 0 <= i < len(pool_titles):
         return pool_titles[i]
-    raise RuntimeError("Pick a title in 'Media Pool title' first (see the hint above it).")
+    raise RuntimeError("Pick a 'Main style (pool)' first (see the hint above it).")
 
 
 def opts():
-    return {"upper": itm["Upper"].Checked, "wrap": itm["Wrap"].Value, "layers": itm["Layers"].Value}
+    return {"upper": itm["Upper"].Checked, "wrap": itm["Wrap"].Value, "layers": itm["Layers"].Value,
+            "next_line": itm["NextLine"].Checked, "vertical": itm["Vertical"].Checked,
+            "sections": itm["Sections"].Text, "beat_markers": itm["BeatMarkers"].CurrentText,
+            "background": itm["Background"].Checked, "media": itm["Media"].Checked,
+            "every": itm["Every"].Value, "media_mode": itm["MediaMode"].CurrentText,
+            "kenburns": itm["KenBurns"].Checked, "shuffle": itm["Shuffle"].Checked}
 
 
 def folder():
@@ -309,6 +611,32 @@ def folder():
     if not f or not os.path.isfile(os.path.join(f, "project.json")):
         raise RuntimeError("Choose a LyricVid project folder (one with project.json), or create one above.")
     return f
+
+
+def remember(f):
+    """Keep the panel's choices in project.json so the next session starts the same way."""
+    o = opts()
+    LV.update_settings(f, {"panel": {k: o[k] for k in ("upper", "wrap", "next_line", "sections", "beat_markers",
+                                                        "background", "media", "every", "media_mode",
+                                                        "kenburns", "shuffle")}})
+
+
+def recall(f):
+    try:
+        _, s, _ = LV.load_project(f)
+    except Exception:
+        return
+    pnl = s.get("panel", {})
+    for key, wid in (("upper", "Upper"), ("next_line", "NextLine"), ("background", "Background"),
+                     ("media", "Media"), ("kenburns", "KenBurns"), ("shuffle", "Shuffle")):
+        if key in pnl:
+            itm[wid].Checked = bool(pnl[key])
+    for key, wid in (("wrap", "Wrap"), ("every", "Every")):
+        if key in pnl:
+            itm[wid].Value = int(pnl[key])
+    if "sections" in pnl:
+        itm["Sections"].Text = pnl["sections"]
+    itm["Vertical"].Checked = bool(s.get("vertical") or s.get("height", 1080) > s.get("width", 1920))
 
 
 def guarded(fn):
@@ -327,8 +655,8 @@ def on_create():
     if not url or not text.strip():
         raise RuntimeError("Paste a YouTube Music URL and the lyrics first.")
     log("working... (Resolve may look frozen while the song downloads)")
-    out = os.path.join(LYRICVID_HOME, "projects")
-    f = LV.create_project(url, text, out, log=log)
+    settings = {"width": 1080, "height": 1920, "vertical": True} if itm["Vertical"].Checked else {}
+    f = LV.create_project(url, text, os.path.join(LYRICVID_HOME, "projects"), settings=settings, log=log)
     itm["Folder"].Text = str(f)
     log(f"project ready: {f}\nCheck timing in sync.html if needed, then Build.")
 
@@ -337,16 +665,48 @@ def on_browse(ev=None):
     d = fu.RequestDir(os.path.join(LYRICVID_HOME, "projects"))
     if d:
         itm["Folder"].Text = str(d)
+        recall(str(d))
 
 
 @guarded
 def on_build():
-    build_timeline(folder(), selected_template(), opts(), log)
+    f = folder()
+    remember(f)
+    build_timeline(f, selected_template(), opts(), log)
 
 
 @guarded
 def on_update():
-    update_timeline(folder(), selected_template(), opts(), log)
+    f = folder()
+    remember(f)
+    song, settings, _ = load(f)
+    n = place_lyrics(current_lyric_timeline(), selected_template(), song, settings, opts(), log)
+    log(f"Re-timed {n} lyric clips. Other tracks were not touched.")
+
+
+@guarded
+def on_media():
+    add_media(current_lyric_timeline(), folder(), opts(), log)
+
+
+@guarded
+def on_bg():
+    f = folder()
+    song, settings, _ = load(f)
+    p = os.path.join(f, "background.mp4")
+    if os.path.exists(p):
+        os.remove(p)
+    add_background(current_lyric_timeline(), f, settings, song, log)
+
+
+@guarded
+def on_beats():
+    add_beat_markers(current_lyric_timeline(), folder(), itm["BeatMarkers"].CurrentText, log)
+
+
+@guarded
+def on_open():
+    os.startfile(folder()) if hasattr(os, "startfile") else None
 
 
 def on_close(ev):
@@ -360,6 +720,10 @@ win.On.Refresh.Clicked = refresh
 win.On.UseStyle.Clicked = use_style
 win.On.Build.Clicked = lambda ev: on_build()
 win.On.Update.Clicked = lambda ev: on_update()
+win.On.DoMedia.Clicked = lambda ev: on_media()
+win.On.DoBg.Clicked = lambda ev: on_bg()
+win.On.DoBeats.Clicked = lambda ev: on_beats()
+win.On.OpenFolder.Clicked = lambda ev: on_open()
 
 for n in installed_template_names():
     itm["Style"].AddItem(n)

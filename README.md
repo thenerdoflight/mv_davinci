@@ -4,22 +4,23 @@ Give it a YouTube Music link and the lyrics. It builds a ready-to-edit Resolve t
 
 | Track | What's there |
 |---|---|
-| **V4** (top) | One editable title per lyric line, timed to the song |
-| **V3, V2** | Empty "MEDIA LAYER" placeholders: drop your pictures and videos here |
-| **V1** | Empty, for a background |
-| **A1** | The song, with markers at each section (Verse, Chorus, ...) |
+| **Lyrics** (top) | One animated title per lyric line, timed to the song (karaoke word highlight optional) |
+| **Next line** | The coming lyric, small and dimmed, under the current one (optional) |
+| **Media 1, 2…** | Your pictures and clips from `media/`, cut on the beat, pictures with a slow zoom or pan |
+| **Background** (V1) | The album art, blurred, with the sharp cover on top |
+| **A1** | The song, with bar or beat markers on it, plus section markers (Verse, Chorus…) on the timeline |
 
-The lyrics stay on top, so anything you add on V1 to V3 sits underneath them.
+The lyrics stay on top, so anything on the lower tracks sits underneath them.
 
-## Setup (once)
+## Setup (once per PC)
 
-You need Python 3.9+ and [ffmpeg](https://ffmpeg.org/) on your PATH.
+You need Python 3.9+ and [ffmpeg](https://ffmpeg.org/) on your PATH. A recent ffmpeg is best: older builds (before roughly 2015) have no `zoompan` filter, so pictures get a slow pan instead of a zoom.
 
 ```powershell
 pip install -r requirements.txt
 ```
 
-To use it inside Resolve as well, install the animated title styles and the LyricVid panel. Restart Resolve afterwards.
+To use it inside Resolve as well, install the title styles and the LyricVid panel. Restart Resolve afterwards.
 
 ```powershell
 python lyricvid_templates.py install
@@ -29,28 +30,56 @@ python lyricvid_templates.py install
 
 Open it from **Workspace → Scripts → LyricVid** (this works in the free version).
 
-1. **Song:** paste the YouTube Music link and the lyrics, then click **Download & time lyrics**. Or click **Browse…** to pick a project folder you already made.
-2. **Look:** choose an installed style (Fade, Rise, Drop, Pop, Typewriter, Spin In, Big Center, Static) and click **Use**.
-   - The panel tries to add the style to the Media Pool for you. If Resolve won't let it, drag the style from **Effects → Titles → LyricVid** into the Media Pool once, then click **Refresh**.
-   - **Any** Fusion title in the Media Pool works, including a Text+ you styled yourself.
-3. **Build:**
-   - **Build new timeline** creates the tracks, the song, the section markers and one animated title per lyric.
-   - **Update lyrics in current timeline** replaces only the clips on the *Lyrics* track. Use it after fixing the timing; your pictures and videos on the other tracks stay where they are.
+1. **Song:** paste the YouTube Music link and the lyrics, then click **Download & time lyrics**. Or click **Browse…** to open a project folder you already made.
+2. **Look**
+   - **Main style:** pick an installed style and click **Add to pool**. If Resolve won't let a script do that, drag the style from **Effects → Titles → LyricVid** into the Media Pool once, then click **Refresh**. Any Fusion title in the Media Pool works, including a Text+ you styled yourself.
+   - **Section styles:** give parts of the song their own style, for example `Chorus=LyricVid Big Center; Bridge=LyricVid Spin In`. A name matches every section that starts with it, so `Verse` covers *Verse 1* and *Verse 2*.
+   - **Show next line**, **UPPERCASE**, **Wrap after N characters**, and **Vertical 9:16** (1080×1920 for Shorts, Reels and TikTok, with the lyrics raised above the app buttons).
+3. **Music & media**
+   - **Beat markers:** bars, every beat, or none.
+   - **Album art background.**
+   - **Auto-place media/ folder:** cut every N beats (8 = two bars), or at each section, or evenly. Optionally zoom/pan pictures and shuffle.
+4. **Build**
+   - **Build new timeline** does everything above in one go.
+   - **Re-time lyrics** replaces only the *Lyrics* and *Next line* clips. Use it after fixing the timing; nothing else moves.
+   - **Redo media**, **Redo background** and **Redo beat markers** each redo one part on the open timeline. Media you added by hand from outside the project's `media/` folder is never removed.
 
-Other options are UPPERCASE, wrapping long lines onto two lines, and the number of empty media tracks.
+The panel saves these choices in the project folder, so they come back next time.
 
-Each lyric is a separate clip. Its text, font, size, position, colour, shadow and per-letter stagger can be edited in the Inspector.
+## Karaoke (word-by-word highlight)
+
+Choose **LyricVid Karaoke** as the style, or only for some sections (`Chorus=LyricVid Karaoke`). Each line shows dimmed, and the highlight fills in word by word.
+
+The panel takes word times from `lyrics.lrc`. Lines without word times get estimated ones. For exact word timing:
+
+- install Whisper alignment and run the `words` command:
+
+```powershell
+pip install stable-ts
+```
+```powershell
+python lyricvid.py words "projects/<artist-song>"
+```
+
+- or type word times by hand in `lyrics.lrc`, in this format: `[00:12.00]<00:12.00>Walking <00:12.45>down <00:12.80>the road`
 
 ## Animation styles (keyframe templates)
 
-The styles are defined in [presets.json](presets.json) and are meant to be edited. Each preset sets:
+Watch and tweak every style in your browser. The page has a live editor, a sample-lyric box and a 9:16 switch:
+
+```powershell
+python lyricvid_templates.py preview
+```
+
+The styles are defined in [presets.json](presets.json). Each preset sets:
 
 - **look:** font, style, size, position (`center`), colour, tracking, shadow, outline.
 - **per_char keyframes:** `opacity`, `scale`, `rotation` and `offset`, as `[frame, value]` pairs. Every letter plays them, `stagger` frames after the letter before it. With 0, the whole line moves together.
 - **out_frames:** how long the line takes to fade out at the end of its clip.
 - **ease:** `smooth` (ease in/out) or `linear`.
+- **type `karaoke`:** sets `dim_color`, `dim_alpha` and `highlight_color` instead of keyframes.
 
-Example: a style where letters fall in from above and overshoot a little:
+Example: letters fall in from above and overshoot a little:
 
 ```json
 {
@@ -64,27 +93,40 @@ Example: a style where letters fall in from above and overshoot a little:
 }
 ```
 
-Run `python lyricvid_templates.py install` again after editing, then restart Resolve.
+After editing, run `python lyricvid_templates.py install` and restart Resolve.
 
 The in-animation always plays at the start of a lyric clip and the fade-out at its end, however long the clip is. This works the same way as Resolve's built-in animated titles, with a Keyframe Stretcher.
 
-## Make a project
+## Make a project from the command line
 
-1. Paste the lyrics into a text file, for example `lyrics.txt`. Put one lyric on each line. Blank lines and headers like `[Chorus]` become markers.
+1. Paste the lyrics into a text file, for example `lyrics.txt`. Put one lyric on each line. Blank lines and headers like `[Chorus]` become sections.
 2. Run:
 
 ```powershell
 python lyricvid.py new "https://music.youtube.com/watch?v=XXXXXXXX" lyrics.txt
 ```
 
+Add `--vertical` for 9:16, or `--cover art.jpg` to use your own album art.
+
 This creates `projects/<artist-song>/`, which contains:
 
 - `song.wav`: the audio
-- `lyrics.lrc`: the timing. This is the file you edit.
+- `lyrics.lrc`: the timing, optionally with word times. This is the file you edit.
 - `sync.html`: a page for fixing the timing by ear
-- `<artist-song>.fcpxml`: the timeline for Resolve
-- `<artist-song>.srt`: the same lyrics as subtitles, if you'd rather work that way
-- `media/`: a folder for your pictures and clips
+- `beats.json`: tempo, beats and bars, from built-in beat detection (needs numpy)
+- `cover.jpg`: the album art from YouTube Music
+- `<artist-song>.fcpxml` and `.srt`: for importing without the panel
+- `media/`: put your pictures and clips here
+
+More commands:
+
+```text
+python lyricvid.py build <folder>        regenerate files after editing lyrics.lrc (--lrc <file> from sync.html)
+python lyricvid.py media <folder>        plan/render media/ (--every 8, --mode beats|sections|even, --no-zoom, --shuffle)
+python lyricvid.py background <folder>   render background.mp4 (--cover <image>, --no-card)
+python lyricvid.py beats <folder>        detect beats again (--force)
+python lyricvid.py words <folder>        add Whisper word timing for karaoke
+```
 
 ### Where the timing comes from
 
@@ -92,15 +134,15 @@ The tool uses the first of these that works:
 
 1. Timestamps already in your lyrics file, if you pasted an `.lrc`.
 2. Synced lyrics from [lrclib.net](https://lrclib.net). It's free and only receives the song title and artist. Your own wording is kept, and only the times are copied over.
-3. Whisper alignment, if you installed `stable-ts` (optional, slow).
+3. Whisper alignment, if you installed `stable-ts`. It gives word times too.
 4. Lines spread evenly over the song. This is only a rough start, so fix it with `sync.html`.
 
 To force one of these, add `--timing lrclib|whisper|even`.
 
-## Fix the timing (before you add media)
+## Fix the timing
 
 - **By ear:** open `sync.html` in a browser and play the song.
-  - <kbd>Space</kbd> stamps the outlined line.
+  - <kbd>Space</kbd> stamps the outlined line. Its word times move along with it.
   - <kbd>B</kbd> adds a break, where the lyrics leave the screen.
   - <kbd>Backspace</kbd> undoes the last stamp.
   - Click any line to jump back to it.
@@ -110,34 +152,31 @@ To force one of these, add `--timing lrclib|whisper|even`.
 python lyricvid.py build "projects/<artist-song>" --lrc "$HOME\Downloads\lyrics.lrc"
 ```
 
-- **By hand:** edit the `[mm:ss.xx]` times in `lyrics.lrc`, then run:
+- **By hand:** edit the `[mm:ss.xx]` times in `lyrics.lrc`, then run `build`.
 
-```powershell
-python lyricvid.py build "projects/<artist-song>"
-```
+Then click **Re-time lyrics** in the panel. Your media and background stay as they are.
 
 ## Bring it into Resolve without the panel
 
-This route gives plain, unanimated titles. Use the panel above for the animated styles.
+This route gives plain, unanimated titles and none of the media or background features. Use the panel for those.
 
 1. Go to **File → Import → Timeline…** (Ctrl+Shift+I) and pick the `.fcpxml`.
 2. Accept the project settings it proposes (frame rate and resolution).
-3. Select the lyric clips on V4 and style them in the Inspector (font, size, position, shadow). You can also right-click a title and convert it to Text+ / Fusion for animation.
-4. Drag pictures and videos onto V2 and V3 over the placeholders. Use the section markers on A1 to snap cuts to the song.
+3. Style the lyric clips in the Inspector.
+4. Drag pictures and videos onto the placeholder tracks.
 
-> Re-importing creates a **new** timeline. Get the timing right first, then add your media.
-
-## Options
+## Options for `new`
 
 ```text
 --fps 23.976|24|25|29.97|30|50|59.94|60   (default 30)
---res 1920x1080 | 3840x2160 | 1080x1920   (vertical for Shorts/Reels)
---font "Arial"  --font-size 80
+--res 1920x1080 | 3840x2160               or --vertical for 1080x1920
+--font "Arial"  --font-size 80            (FCPXML route only; panel styles use presets.json)
 --media-layers 2                          empty tracks under the lyrics
 --audio song.mp3                          use a local file instead of downloading
+--cover art.jpg                           album art to use instead of the YouTube thumbnail
 --title / --artist                        override the detected names
 ```
 
-Other defaults, such as the longest time a line stays on screen and the font colour, live in `project.json` → `settings`. Re-run `build` after you change them.
+Other defaults live in `project.json` → `settings`, such as the longest time a line stays on screen and `cover_card` (sharp cover on the background).
 
 Only download music you have the rights to use.
