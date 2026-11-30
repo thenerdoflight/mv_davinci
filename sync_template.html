@@ -293,7 +293,7 @@ function playAround(s) {
   s = s || sel || lineSel(); if (!s) return;
   const t = startOf(s); if (t == null) return;
   const end = s.k < 0 ? lineEnd(s.it) : ((filled(s.it) || [])[s.k + 1]?.[0] ?? lineEnd(s.it));
-  a.currentTime = Math.max(0, t - 0.5); a.play(); stopAt = end + 0.3;
+  a.currentTime = Math.max(0, t); a.play(); stopAt = end + 0.3;
 }
 let stopAt = null;
 a.addEventListener('timeupdate', () => { if (stopAt != null && a.currentTime >= stopAt) { a.pause(); stopAt = null; } });
@@ -303,7 +303,7 @@ const label = s => s.k < 0 ? (s.it.text ? `"${s.it.text.slice(0, 30)}"` : 'Break
 function select(s, seek = false) {
   sel = s;
   if (s && s.it.text) { cursor = lyrics().indexOf(s.it); wcursor = Math.max(0, s.k); }
-  if (seek && s) { const t = startOf(s); if (t != null) { a.currentTime = Math.max(0, t - (s.k < 0 ? 1 : 0.4)); viewAt(a.currentTime); } }
+  if (seek && s) { const t = startOf(s); if (t != null) { a.currentTime = Math.max(0, t); viewAt(t); } }
   render();
 }
 
