@@ -264,6 +264,41 @@ def set_clip_text(item, text):
     return bool(tps)
 
 
+def fit_stretchers(item):
+    """A KeyStretcher plays the title's whole template (0..SourceEnd) squeezed or stretched to the
+    clip. Resolve limits every tool to the clip's own length, though, so on a clip shorter than the
+    template the tools feeding the stretcher get asked for frames past their range and the whole
+    frame renders opaque black. Widening their range to the template length fixes that."""
+    comp = comp_of(item)
+    stretchers = tools_of(comp, "KeyStretcher") if comp else []
+    if not stretchers:
+        return
+    try:
+        need = max(float(s.GetInput("SourceEnd") or 0) for s in stretchers)
+    except Exception:
+        return
+    for t in (comp.GetToolList(False) or {}).values():
+        try:
+            a = t.GetAttrs()
+            if a.get("TOOLS_RegID") in ("KeyStretcher", "MediaOut"):
+                continue
+            end = (a.get("TOOLNT_Region_End") or {}).get(1)
+            if end is not None and end < need:
+                t.SetInput("GlobalOut", need)
+        except Exception:
+            pass
+
+
+def line_pitch(item, settings):
+    """Height of one line of the clip's main text, in the frame-height units Text+ positions use.
+    Text+ Size is relative to the frame width; one line is about 0.83 of it (measured, Open Sans)."""
+    try:
+        size = float(comp_of(item).FindTool("LyricText").GetInput("Size"))
+    except Exception:
+        size = 0.07
+    return size * 0.83 * settings.get("width", 1920) / settings.get("height", 1080)
+
+
 def style_clip(item, center=None, size_mul=None, alpha=None):
     """Position/size/opacity overrides on the title's main Text+ (next-line preview, vertical)."""
     comp = comp_of(item)
@@ -398,6 +433,7 @@ def place_lyrics(tl, template, song, settings, o, log):
             continue
         it = items[0]
         set_clip_text(it, shown)
+        fit_stretchers(it)
         key_karaoke(it, line, shown, fps, frames)
         if center:
             style_clip(it, center=center)
@@ -406,14 +442,21 @@ def place_lyrics(tl, template, song, settings, o, log):
         except Exception:
             pass
         if o["next_line"] and line["next"] and (line["next_gap"] or 0) < 3:
-            nshown = wrap(line["next"].upper() if o["upper"] else line["next"], o["wrap"])
+            # the preview is 60% size, so it fits more characters on a line before wrapping
+            nshown = wrap(line["next"].upper() if o["upper"] else line["next"],
+                          int(o["wrap"] / 0.6) if o["wrap"] > 0 else 0)
             pv = append_clips(tl, [{"mediaPoolItem": tpl, "startFrame": 0, "length": frames,
                                     "trackIndex": nxt_track, "recordFrame": t0 + fa}])
             if pv:
                 set_clip_text(pv[0], nshown)
+                fit_stretchers(pv[0])
                 key_karaoke(pv[0], line, nshown, fps, frames, highlight=False)
                 c = center or (0.5, 0.18)
-                style_clip(pv[0], center=(c[0], c[1] - (0.07 if not vertical else 0.05)), size_mul=0.6, alpha=0.5)
+                # both texts are centred on their position, so each extra line grows half a line
+                # towards the other one: move the preview down by that much
+                pitch = line_pitch(it, settings)
+                gap = (0.07 if not vertical else 0.05) + (shown.count("\n") + 0.6 * nshown.count("\n")) * pitch / 2
+                style_clip(pv[0], center=(c[0], c[1] - gap), size_mul=0.6, alpha=0.5)
         placed += 1
         if n % 10 == 0:
             log(f"  placed {n}/{len(lines)} lines...")

@@ -287,7 +287,41 @@ def whisper_align(user: List[Line], audio: Path, words_only: bool = False, log=p
                 t_last, w_last = l.words[-1]
                 l.words[-1] = (t_last, " ".join([w_last] + mine[len(got):]))
         wi += len(mine)
+    tidy_word_times(user)
     return True
+
+
+def tidy_word_times(lines: List[Line]) -> int:
+    """Make Whisper's word times agree with the line times. Returns how many lines changed.
+
+    - Word times that can't be right are dropped, so the line falls back to estimated ones:
+      words out of order, half or more of them on the same instant, or a second word that
+      starts after the next line does (Whisper lost its place, as in long "la la" runs).
+    - A line that appears only after two or more of its words were sung starts earlier. Whisper's
+      first word often reaches back into the silence before it, so the line starts a little
+      before the second word instead of at the first."""
+    changed = 0
+    prev_t = None
+    for i, l in enumerate(lines):
+        if l.t is None:
+            continue
+        if l.words and l.text:
+            ts = [t for t, _ in l.words]
+            nxt = next((m.t for m in lines[i + 1:] if m.t is not None), None)
+            check = ts[1] if len(ts) > 1 else ts[0]
+            if (ts != sorted(ts) or (len(ts) > 1 and len(set(ts)) <= len(ts) / 2)
+                    or (nxt is not None and check >= nxt)):
+                l.words = None
+                changed += 1
+            elif len(ts) > 1 and ts[1] < l.t - 0.3:
+                new_t = max(ts[0], ts[1] - 0.4)
+                if prev_t is not None:
+                    new_t = max(new_t, prev_t + 0.5)
+                if new_t < l.t:
+                    l.t = round(new_t, 2)
+                    changed += 1
+        prev_t = l.t
+    return changed
 
 
 def spread_evenly(user: List[Line], duration: float) -> None:

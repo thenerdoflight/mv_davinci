@@ -61,6 +61,7 @@ pip install stable-ts
 python lyricvid.py words "projects/<artist-song>"
 ```
 
+  It also checks the word times against the line times. If two or more words of a line are sung before the line appears, the line moves earlier. If Whisper lost its place (words out of order, or starting after the next line), that line's word times are dropped and estimated instead.
 - or type word times by hand in `lyrics.lrc`, in this format: `[00:12.00]<00:12.00>Walking <00:12.45>down <00:12.80>the road`
 
 ## Animation styles (keyframe templates)
