@@ -30,6 +30,8 @@ python lyricvid_templates.py install
 
 Open it from **Workspace → Scripts → LyricVid** (this works in the free version).
 
+The box at the top, **Where you left off**, opens on the project behind the timeline you have open (or the last one you used). It shows the lyrics and timeline state and the last things done to the project, from the panel or the command line. It also tells you when `lyrics.lrc` changed after the lyrics were last placed, so you know to re-time.
+
 1. **Song:** paste the YouTube Music link and the lyrics, then click **Download & time lyrics**. Or click **Browse…** to open a project folder you already made.
 2. **Look**
    - **Main style:** pick an installed style and click **Add to pool**. If Resolve won't let a script do that, drag the style from **Effects → Titles → LyricVid** onto any timeline once and delete it from the timeline again. It stays in the Media Pool. Then click **Refresh**. Any Fusion title in the Media Pool works, including a Text+ you styled yourself.

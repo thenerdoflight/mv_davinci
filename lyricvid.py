@@ -29,6 +29,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 import urllib.parse
 import urllib.request
 import wave
@@ -822,6 +823,20 @@ def update_settings(folder: Path, changes: dict) -> dict:
     return {**DEFAULT_SETTINGS, **proj["settings"]}
 
 
+def add_history(folder: Path, what: str, **extra) -> None:
+    """Note in project.json what was just done to the project (newest last, 20 kept).
+    The Resolve panel shows these when it opens, so you can see where you left off."""
+    path = Path(folder) / "project.json"
+    try:
+        proj = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    hist = proj.setdefault("history", [])
+    hist.append({"time": time.strftime("%Y-%m-%d %H:%M"), "what": what, **extra})
+    del hist[:-20]
+    path.write_text(json.dumps(proj, indent=2, ensure_ascii=False), encoding="utf-8")
+
+
 def load_project(folder: Path) -> tuple:
     """Read a project folder -> (song, settings, audio_path). Used by `build` and the Resolve panel."""
     folder = Path(folder)
@@ -921,6 +936,7 @@ def create_project(url: str, lyrics_text: str, out_root, audio_file=None, title=
         fetch_cover(info, folder, log)
     ensure_beats(folder, log)
     export_all(folder, log)
+    add_history(folder, f"Created the project: {sum(1 for l in lines if l.text)} lyric lines, timing from {source}")
     return folder
 
 
@@ -948,13 +964,15 @@ def cmd_build(args) -> None:
         shutil.copyfile(args.lrc, folder / "lyrics.lrc")
         print(f"  using timing from {args.lrc}")
     export_all(folder)
+    add_history(folder, f"Rebuilt the files from {'the saved ' + Path(args.lrc).name if args.lrc else 'lyrics.lrc'}")
 
 
 def cmd_beats(args) -> None:
     f = Path(args.project) / "beats.json"
     if args.force:
         f.unlink(missing_ok=True)
-    ensure_beats(Path(args.project))
+    b = ensure_beats(Path(args.project))
+    add_history(args.project, f"Detected beats: {round(b.get('tempo') or 0)} BPM, {len(b.get('bars') or [])} bars")
 
 
 def cmd_background(args) -> None:
@@ -965,12 +983,15 @@ def cmd_background(args) -> None:
     if args.no_card:
         s = update_settings(folder, {"cover_card": False})
     out = render_background(folder, s, song.duration)
+    if out:
+        add_history(folder, "Rendered background.mp4")
     print(f"  wrote {out}" if out else "  no cover.jpg in the project - pass --cover <image>")
 
 
 def cmd_media(args) -> None:
-    plan_media(Path(args.project), every=args.every, mode=args.mode,
-               kenburns=not args.no_zoom, shuffle=args.shuffle)
+    plan = plan_media(Path(args.project), every=args.every, mode=args.mode,
+                      kenburns=not args.no_zoom, shuffle=args.shuffle)
+    add_history(args.project, f"Planned {len(plan or [])} media clips (every {args.every} beats, {args.mode})")
 
 
 def cmd_words(args) -> None:
@@ -980,6 +1001,8 @@ def cmd_words(args) -> None:
         raise LyricVidError("Word timing needs stable-ts:  pip install stable-ts")
     (folder / "lyrics.lrc").write_text(to_lrc(song), encoding="utf-8")
     export_all(folder)
+    timed = sum(1 for l in song.lines if l.text and l.words)
+    add_history(folder, f"Added Whisper word times to {timed} of {sum(1 for l in song.lines if l.text)} lines")
 
 
 def main(argv=None) -> None:
