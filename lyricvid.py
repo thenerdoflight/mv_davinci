@@ -263,18 +263,40 @@ def reference_breaks(ref: List[Line]) -> List[Line]:
     return [Line(text="", t=l.t) for l in ref if not l.text and l.t is not None]
 
 
-def whisper_align(user: List[Line], audio: Path, words_only: bool = False, log=print) -> bool:
+WHISPER_MODELS = ("tiny", "base", "small", "medium", "large-v3")
+
+
+def find_vocals(folder: Path) -> Optional[Path]:
+    """A vocals-only file in the project folder (vocals.wav, Vocals Stem.mp3...), if there is one."""
+    for f in sorted(Path(folder).iterdir()):
+        if f.is_file() and "vocal" in f.stem.lower() and f.suffix.lower() in (".wav", ".mp3", ".flac", ".m4a", ".ogg"):
+            return f
+    return None
+
+
+def whisper_align(user: List[Line], audio: Path, words_only: bool = False, log=print,
+                  model_name: str = "base", vad: bool = False, denoiser: Optional[str] = None) -> bool:
     """Optional: forced alignment with stable-ts (pip install stable-ts). Gives line AND word times.
-    words_only=True keeps the existing line start times and only fills in per-word times."""
+    words_only=True keeps the existing line start times and only fills in per-word times.
+
+    Tuning: a bigger model_name ('small', 'medium', 'large-v3') places words better but is slower and
+    downloads more the first time. Aligning against a vocals-only file (a stem) helps the most with
+    music; denoiser='demucs' separates the vocals itself (pip install demucs). vad=True uses Silero
+    voice detection to keep words out of silences (downloads a small model on first use)."""
     try:
         import stable_whisper  # type: ignore
     except ImportError:
         return False
-    log("  aligning with Whisper (stable-ts)... this can take a few minutes")
-    model = stable_whisper.load_model("base")
+    extra = ", ".join(x for x in (f"model {model_name}", "voice detection" if vad else "",
+                                  f"{denoiser} vocal separation" if denoiser else "") if x)
+    log(f"  aligning {Path(audio).name} with Whisper (stable-ts; {extra})... this can take a few minutes")
+    model = stable_whisper.load_model(model_name)
     lyric_lines = [l for l in user if l.text]
     text = "\n".join(l.text for l in lyric_lines)
-    result = model.align(str(audio), text, language="en")
+    kw = {"vad": True} if vad else {}
+    if denoiser:
+        kw["denoiser"] = denoiser
+    result = model.align(str(audio), text, language="en", original_split=True, **kw)
     words = [w for w in result.all_words()]
     wi = 0
     for l in lyric_lines:
@@ -997,12 +1019,18 @@ def cmd_media(args) -> None:
 def cmd_words(args) -> None:
     folder = Path(args.project)
     song, s, audio = load_project(folder)
-    if not whisper_align(song.lines, audio, words_only=True):
+    source = Path(args.vocals) if args.vocals else (None if args.no_vocals else find_vocals(folder))
+    if source:
+        print(f"  using the vocals in {source.name} (use --no-vocals to align against the full song)")
+    if not whisper_align(song.lines, source or audio, words_only=True, model_name=args.model,
+                         vad=args.vad, denoiser="demucs" if args.demucs else None):
         raise LyricVidError("Word timing needs stable-ts:  pip install stable-ts")
     (folder / "lyrics.lrc").write_text(to_lrc(song), encoding="utf-8")
     export_all(folder)
     timed = sum(1 for l in song.lines if l.text and l.words)
-    add_history(folder, f"Added Whisper word times to {timed} of {sum(1 for l in song.lines if l.text)} lines")
+    how = ", ".join(x for x in (f"model {args.model}", f"vocals from {source.name}" if source else "",
+                                 "voice detection" if args.vad else "", "demucs" if args.demucs else "") if x)
+    add_history(folder, f"Added Whisper word times to {timed} of {sum(1 for l in song.lines if l.text)} lines ({how})")
 
 
 def main(argv=None) -> None:
@@ -1046,6 +1074,13 @@ def main(argv=None) -> None:
 
     wd = sub.add_parser("words", help="add per-word timing for karaoke with Whisper (pip install stable-ts)")
     wd.add_argument("project")
+    wd.add_argument("--model", default="base", choices=WHISPER_MODELS,
+                    help="bigger is more accurate but slower: tiny, base (default), small, medium, large-v3")
+    wd.add_argument("--vocals", help="align against this vocals-only file (a stem). A file with 'vocal' in its "
+                                     "name in the project folder is used automatically")
+    wd.add_argument("--no-vocals", action="store_true", help="ignore a vocals file in the project folder")
+    wd.add_argument("--vad", action="store_true", help="Silero voice detection: keeps words out of silences")
+    wd.add_argument("--demucs", action="store_true", help="separate the vocals first (pip install demucs)")
     wd.set_defaults(func=cmd_words)
 
     b = sub.add_parser("build", help="regenerate the timeline files after editing lyrics.lrc")

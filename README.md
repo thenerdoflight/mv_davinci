@@ -69,6 +69,11 @@ python lyricvid.py words "projects/<artist-song>"
 ```
 
   It also checks the word times against the line times. If two or more words of a line are sung before the line appears, the line moves earlier. If Whisper lost its place (words out of order, or starting after the next line), that line's word times are dropped and estimated instead.
+- **Tuning Whisper**, if words light up too early or too late:
+  - **Vocals file…** (or `--vocals file.wav`): give it a vocals-only stem. This helps the most, because Whisper then hears no instruments. A file with "vocal" in its name in the project folder is used automatically.
+  - **Whisper model** (or `--model`): `small` places words better than `base`; `medium` and `large-v3` are better still but much slower on a CPU, and download 1.5–3 GB once.
+  - **Voice detection** (or `--vad`): keeps words out of silent stretches. It downloads a small model the first time.
+  - `--demucs` separates the vocals itself when you have no stem (`pip install demucs` first).
 - or type word times by hand in `lyrics.lrc`, in this format: `[00:12.00]<00:12.00>Walking <00:12.45>down <00:12.80>the road`
 
 ## Animation styles (keyframe templates)
@@ -153,7 +158,11 @@ To force one of these, add `--timing lrclib|whisper|even`.
   - <kbd>Space</kbd> stamps the outlined line. Its word times move along with it.
   - <kbd>B</kbd> adds a break, where the lyrics leave the screen.
   - <kbd>Backspace</kbd> undoes the last stamp.
-  - Click any line to jump back to it.
+  - Click any line to jump back to it. <kbd>L</kbd> replays the outlined line.
+  - **Word times (karaoke):** words light up as they're sung, so you can see which are off.
+    - Press <kbd>W</kbd> to switch <kbd>Space</kbd> to stamping each word of the outlined line as it's sung.
+    - Or click a word, then press <kbd>[</kbd> or <kbd>]</kbd> to move it 0.05 s earlier or later (<kbd>Shift</kbd> for 0.25 s). <kbd>Enter</kbd> sets it to the current playback time.
+    - Words you don't stamp are spread evenly between the ones you do.
   - When you're done, click **Save lyrics.lrc**, then run:
 
 ```powershell

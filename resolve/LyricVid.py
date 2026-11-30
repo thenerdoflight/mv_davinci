@@ -672,6 +672,16 @@ def guess_folder():
         return None
 
 
+def python_has(py, module):
+    """Whether the Python command py can import module (checked without importing it)."""
+    probe = f"import importlib.util, sys; sys.exit(0 if importlib.util.find_spec({module!r}) else 1)"
+    try:
+        return subprocess.run(py + ["-c", probe], capture_output=True, timeout=30,
+                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 def whisper_python():
     """A Python on this PC that has stable-ts installed, as a command list, or None.
     Inside Resolve sys.executable may be Resolve itself, so look on the PATH too."""
@@ -728,15 +738,15 @@ class ElevatedProcess:
         return self.returncode
 
 
-def start_words_job(py, f, admin=False):
+def start_words_job(py, f, admin=False, extra=()):
     """Run `lyricvid.py words <folder>` (stable-ts) in its own console window, so Resolve isn't frozen
     for the minutes it takes. With admin, Windows asks for administrator rights first (needed where
     stable-ts is installed for all users). Returns an object with poll()/returncode, as Popen has."""
-    script = os.path.join(LYRICVID_HOME, "lyricvid.py")
+    args = py + [os.path.join(LYRICVID_HOME, "lyricvid.py"), "words", f] + list(extra)
     if os.name != "nt":
         env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1")
-        return subprocess.Popen(py + [script, "words", f], cwd=LYRICVID_HOME, env=env)
-    run = " ".join(f'"{a}"' for a in py + [script, "words", f])
+        return subprocess.Popen(args, cwd=LYRICVID_HOME, env=env)
+    run = " ".join(f'"{a}"' for a in args)
     bat = os.path.join(tempfile.gettempdir(), "lyricvid_whisper.bat")
     with open(bat, "w", encoding="utf-8") as fh:      # an elevated window doesn't inherit our environment
         fh.write("@echo off\r\nchcp 65001 >nul\r\ntitle LyricVid - Whisper word times\r\n"
@@ -904,6 +914,18 @@ win = disp.AddWindow({"ID": "LyricVidWin", "WindowTitle": "LyricVid", "Geometry"
                                     "window; Resolve stays usable. The old lyrics.lrc is kept as lyrics.lrc.bak.")),
         check("WhisperAdmin", "Run as administrator", os.name == "nt",
               "Needed when stable-ts is installed for all users. Windows asks for permission first.")),
+    row("Whisper model", ui.ComboBox(tip({"ID": "WhisperModel", "Weight": 0},
+                                         "Bigger places words better but is slower, and downloads once: "
+                                         "base ~140 MB, small ~460 MB, medium ~1.5 GB, large-v3 ~3 GB")),
+        check("WhisperVad", "Voice detection", False,
+              "Silero voice detection keeps words out of silences (downloads a small model once)"),
+        ui.Button(tip({"ID": "Vocals", "Text": "Vocals file...", "Weight": 0},
+                      "Align against a vocals-only stem: the biggest help with music. "
+                      "It is copied into the project folder as vocals.wav (or .mp3...)."))),
+    row("", ui.Label({"ID": "VocalsInfo", "Text": "", "Weight": 3}),
+        check("WhisperDemucs", "Separate vocals", False,
+              "No vocals file? demucs pulls the vocals out of the song first, so Whisper hears no instruments. "
+              "Slower; needs  pip install demucs  once.")),
 
     heading("2. Look"),
     row("Installed style", ui.ComboBox(tip({"ID": "Style", "Weight": 1},
@@ -968,10 +990,12 @@ win = disp.AddWindow({"ID": "LyricVidWin", "WindowTitle": "LyricVid", "Geometry"
 ]))
 itm = win.GetItems()
 pool_titles = []
-CHOICES = {"BeatMarkers": ["bars", "beats", "none"], "MediaMode": ["beats", "sections", "even"]}
+CHOICES = {"BeatMarkers": ["bars", "beats", "none"], "MediaMode": ["beats", "sections", "even"],
+           "WhisperModel": list(LV.WHISPER_MODELS)}
 for wid, items in CHOICES.items():
     for t in items:
         itm[wid].AddItem(t)
+DEFAULT_WHISPER_MODEL = "base"      # with a vocals stem, small wasn't better here and took 8x longer
 
 
 def log(msg):
@@ -1113,6 +1137,9 @@ def remember(f):
                                "media", "layers", "every", "media_mode", "kenburns", "shuffle")}
     panel["template"] = itm["Template"].CurrentText
     panel["whisper_admin"] = bool(itm["WhisperAdmin"].Checked)
+    panel["whisper_vad"] = bool(itm["WhisperVad"].Checked)
+    panel["whisper_demucs"] = bool(itm["WhisperDemucs"].Checked)
+    panel["whisper_model"] = itm["WhisperModel"].CurrentText
     LV.update_settings(f, {"panel": panel})
     remember_folder(f)
 
@@ -1133,7 +1160,8 @@ def recall(f):
     pnl = s.get("panel", {})
     for key, wid in (("upper", "Upper"), ("next_line", "NextLine"), ("background", "Background"),
                      ("media", "Media"), ("kenburns", "KenBurns"), ("shuffle", "Shuffle"),
-                     ("whisper_admin", "WhisperAdmin")):
+                     ("whisper_admin", "WhisperAdmin"), ("whisper_vad", "WhisperVad"),
+                     ("whisper_demucs", "WhisperDemucs")):
         if key in pnl:
             itm[wid].Checked = bool(pnl[key])
     for key, wid in (("wrap", "Wrap"), ("every", "Every"), ("layers", "Layers")):
@@ -1145,10 +1173,12 @@ def recall(f):
         set_combo("BeatMarkers", pnl["beat_markers"])
     if "media_mode" in pnl:
         set_combo("MediaMode", pnl["media_mode"])
+    set_combo("WhisperModel", pnl.get("whisper_model") or DEFAULT_WHISPER_MODEL)
     if pnl.get("template"):
         select_template(pnl["template"])
     itm["Vertical"].Checked = bool(s.get("vertical") or s.get("height", 1080) > s.get("width", 1920))
     fill_sections(f)
+    show_vocals_info(f)
     show_status(f)
 
 
@@ -1292,12 +1322,12 @@ def on_open():
 
 @guarded
 def on_sync():
+    LV.export_all(folder(), log)          # always rebuild it, so it shows the current lyrics.lrc
     page = os.path.join(folder(), "sync.html")
-    if not os.path.isfile(page):
-        LV.export_all(folder(), log)
     os.startfile(page) if hasattr(os, "startfile") else None
-    log("sync.html opened in your browser. Space stamps a line, B adds a break, Backspace undoes. "
-        "When done, click Save lyrics.lrc there, then 'Load saved timing...' here.")
+    log("sync.html opened in your browser. Lines: Space stamps the outlined line. Words: press W, then Space on "
+        "each word, or click a word and use [ and ] to move it. When done, click Save lyrics.lrc there, "
+        "then 'Load saved timing...' here.")
 
 
 whisper_job = None      # (Popen, folder) while stable-ts runs in its own window
@@ -1318,11 +1348,47 @@ def on_whisper():
     admin = bool(itm["WhisperAdmin"].Checked)
     if admin:
         log("Windows will ask for administrator rights for the Whisper window...")
-    whisper_job = (start_words_job(py, f, admin=admin), f)
+    model = itm["WhisperModel"].CurrentText or "base"
+    extra = ["--model", model] + (["--vad"] if itm["WhisperVad"].Checked else [])
+    if itm["WhisperDemucs"].Checked and not LV.find_vocals(f):
+        if not python_has(py, "demucs"):
+            raise RuntimeError("'Separate vocals' needs demucs. In an administrator terminal run:  "
+                               "pip install demucs   (or untick Separate vocals).")
+        extra.append("--demucs")
+    whisper_job = (start_words_job(py, f, admin=admin, extra=extra), f)
     remember(f)
-    log("Whisper is finding the word times in its own window (a few minutes; the first run also downloads "
-        "a ~140 MB model). Resolve stays usable. When that window says Done, click Refresh, "
-        "then Re-time lyrics.")
+    vocals = LV.find_vocals(f)
+    log(f"Whisper ({model}{', vocals from ' + vocals.name if vocals else ', full song'}) is finding the word "
+        "times in its own window. That takes a few minutes, plus a one-time model download. Resolve stays "
+        "usable. When that window says Done, click Refresh, then Re-time lyrics.")
+
+
+def show_vocals_info(f):
+    v = LV.find_vocals(f) if f else None
+    itm["VocalsInfo"].Text = (f"Whisper listens to {v.name} (vocals only)." if v else
+                              "No vocals file: Whisper hears the whole song.")
+    itm["WhisperDemucs"].Enabled = not v
+
+
+@guarded
+def on_vocals():
+    f = folder()
+    picked = fu.RequestFile(os.path.join(os.path.expanduser("~"), "Downloads"))
+    if not picked:
+        return
+    picked = str(picked)
+    ext = os.path.splitext(picked)[1].lower()
+    if ext not in (".wav", ".mp3", ".flac", ".m4a", ".ogg"):
+        raise RuntimeError("Pick an audio file (.wav, .mp3, .flac, .m4a or .ogg).")
+    old = LV.find_vocals(f)
+    if old and os.path.normcase(str(old)) != os.path.normcase(picked):
+        os.remove(old)
+    target = os.path.join(f, "vocals" + ext)
+    if os.path.normcase(os.path.abspath(picked)) != os.path.normcase(os.path.abspath(target)):
+        shutil.copyfile(picked, target)
+    LV.add_history(f, f"Added a vocals stem for Whisper ({os.path.basename(picked)})")
+    show_vocals_info(f)
+    log(f"Copied the vocals into the project as {os.path.basename(target)}. Click Run Whisper to use it.")
 
 
 def check_whisper_job():
@@ -1377,6 +1443,7 @@ win.On.OpenFolder.Clicked = lambda ev: on_open()
 win.On.Sync.Clicked = lambda ev: on_sync()
 win.On.LoadTiming.Clicked = lambda ev: on_load_timing()
 win.On.Whisper.Clicked = lambda ev: on_whisper()
+win.On.Vocals.Clicked = lambda ev: on_vocals()
 win.On.NewSong.Clicked = open_new_song
 win.On.SecPick.CurrentIndexChanged = show_section_style
 win.On.SecSet.Clicked = set_section_style
@@ -1385,6 +1452,7 @@ win.On.Sections.EditingFinished = show_section_style
 for n in installed_template_names():
     itm["Style"].AddItem(n)
 refresh()
+set_combo("WhisperModel", DEFAULT_WHISPER_MODEL)
 start = guess_folder()
 if start:
     recall(start)
