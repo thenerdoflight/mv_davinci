@@ -520,6 +520,7 @@ def whisper_align(user: List[Line], audio: Path, words_only: bool = False, log=p
                                   f"{denoiser} vocal separation" if denoiser else "") if x)
     log(f"  aligning {Path(audio).name} with Whisper (stable-ts; {extra})... this can take a few minutes")
     use_local_models()
+    ffmpeg_on_path()
     model = load_whisper(model_name, log)
     lyric_lines = [l for l in user if l.text]
     text = "\n".join(l.text for l in lyric_lines)
@@ -618,10 +619,60 @@ def download_audio(url: str, folder: Path) -> tuple[Path, dict]:
     return src, info
 
 
+_TOOLS: dict = {}
+
+
+def find_tool(name: str) -> Optional[str]:
+    """Full path of ffmpeg or ffprobe. Looks on the PATH, then (Windows) on the PATH saved in the
+    registry, because a program started before ffmpeg was installed (Resolve, say) still has the old
+    PATH, then in winget's folders, and for ffmpeg last in imageio-ffmpeg's bundled copy."""
+    if name in _TOOLS:
+        return _TOOLS[name]
+    found = shutil.which(name)
+    if not found and os.name == "nt":
+        dirs = []
+        try:
+            import winreg
+            for hive, key in ((winreg.HKEY_CURRENT_USER, "Environment"),
+                              (winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment")):
+                try:
+                    with winreg.OpenKey(hive, key) as k:
+                        dirs += os.path.expandvars(winreg.QueryValueEx(k, "Path")[0]).split(";")
+                except OSError:
+                    pass
+        except ImportError:
+            pass
+        local = os.environ.get("LOCALAPPDATA", "")
+        dirs.append(os.path.join(local, "Microsoft", "WinGet", "Links"))
+        dirs += [str(x.parent) for x in Path(local, "Microsoft", "WinGet", "Packages").glob(f"*FFmpeg*/*/bin/{name}.exe")]
+        found = next((os.path.join(d, name + ".exe") for d in dirs
+                      if d and os.path.isfile(os.path.join(d, name + ".exe"))), None)
+    if not found and name == "ffmpeg":
+        try:
+            import imageio_ffmpeg  # type: ignore
+            found = imageio_ffmpeg.get_ffmpeg_exe()
+        except Exception:
+            pass
+    _TOOLS[name] = found
+    return found
+
+
+def ffmpeg_exe() -> str:
+    exe = find_tool("ffmpeg")
+    if not exe:
+        raise LyricVidError("ffmpeg not found. Install it (winget install ffmpeg, or https://ffmpeg.org/).")
+    return exe
+
+
+def ffmpeg_on_path() -> None:
+    """Whisper (stable-ts) runs plain 'ffmpeg': put the one find_tool found on this process's PATH."""
+    exe = find_tool("ffmpeg")
+    if exe and not shutil.which("ffmpeg") and os.path.basename(exe).lower() == "ffmpeg.exe":
+        os.environ["PATH"] = os.path.dirname(exe) + os.pathsep + os.environ.get("PATH", "")
+
+
 def to_wav(src: Path, dst: Path) -> None:
-    if not shutil.which("ffmpeg"):
-        raise LyricVidError("ffmpeg not found on PATH. Install it from https://ffmpeg.org/")
-    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(src),
+    subprocess.run([ffmpeg_exe(), "-y", "-loglevel", "error", "-i", str(src),
                     "-vn", "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le", str(dst)], check=True)
 
 
@@ -800,9 +851,9 @@ def waveform_peaks(path: Path) -> Optional[str]:
     try:
         import base64
         import numpy as np
-        raw = subprocess.run(["ffmpeg", "-v", "error", "-i", str(path), "-ac", "1", "-ar", "8000", "-f", "s16le", "-"],
+        raw = subprocess.run([ffmpeg_exe(), "-v", "error", "-i", str(path), "-ac", "1", "-ar", "8000", "-f", "s16le", "-"],
                              capture_output=True, check=True).stdout
-    except (ImportError, OSError, subprocess.CalledProcessError):
+    except (ImportError, OSError, subprocess.CalledProcessError, LyricVidError):
         return None
     x = np.abs(np.frombuffer(raw, dtype=np.int16).astype(np.float32))
     hop = 8000 // PEAKS_PER_SECOND
@@ -812,6 +863,7 @@ def waveform_peaks(path: Path) -> Optional[str]:
 
 
 def write_sync_page(song: Song, audio: Path, folder: Path) -> None:
+    folder, audio = Path(folder), Path(audio)
     tpl = (HERE / "sync_template.html").read_text(encoding="utf-8")
     vocals = find_vocals(folder)
     data = {"title": song.title, "artist": song.artist, "audio": audio.name,
@@ -936,7 +988,7 @@ def has_filter(name: str) -> bool:
     global _FILTERS
     if _FILTERS is None:
         try:
-            _FILTERS = subprocess.run(["ffmpeg", "-hide_banner", "-filters"], capture_output=True,
+            _FILTERS = subprocess.run([ffmpeg_exe(), "-hide_banner", "-filters"], capture_output=True,
                                       text=True).stdout
         except Exception:
             _FILTERS = ""
@@ -944,9 +996,7 @@ def has_filter(name: str) -> bool:
 
 
 def ffmpeg(*args) -> None:
-    if not shutil.which("ffmpeg"):
-        raise LyricVidError("ffmpeg not found on PATH. Install it from https://ffmpeg.org/")
-    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", *map(str, args)], check=True)
+    subprocess.run([ffmpeg_exe(), "-y", "-loglevel", "error", *map(str, args)], check=True)
 
 
 def fetch_cover(info: dict, folder: Path, log=print) -> Optional[Path]:
@@ -1021,9 +1071,15 @@ def media_cut_points(song: Song, beats: dict, every: int, mode: str) -> List[flo
 
 def video_duration(path: Path) -> float:
     try:
-        r = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of",
-                            "default=nk=1:nw=1", str(path)], capture_output=True, text=True, check=True)
-        return float(r.stdout.strip())
+        probe = find_tool("ffprobe")
+        if probe:
+            r = subprocess.run([probe, "-v", "error", "-show_entries", "format=duration", "-of",
+                                "default=nk=1:nw=1", str(path)], capture_output=True, text=True, check=True)
+            return float(r.stdout.strip())
+        # no ffprobe (e.g. only imageio-ffmpeg's ffmpeg): read "Duration: 00:01:02.50" from ffmpeg -i
+        r = subprocess.run([ffmpeg_exe(), "-hide_banner", "-i", str(path)], capture_output=True, text=True)
+        h, m, sec = re.search(r"Duration: (\d+):(\d+):([\d.]+)", r.stderr).groups()
+        return int(h) * 3600 + int(m) * 60 + float(sec)
     except Exception:
         return 0.0
 
@@ -1129,6 +1185,7 @@ def load_project(folder: Path) -> tuple:
 
 
 def export_all(folder: Path, log=print) -> None:
+    folder = Path(folder)            # the Resolve panel passes plain strings
     song, s, audio = load_project(folder)
     base = slugify(f"{song.artist} {song.title}")
     write_fcpxml(song, s, audio, folder / f"{base}.fcpxml")
