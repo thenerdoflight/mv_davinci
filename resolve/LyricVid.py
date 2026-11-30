@@ -10,6 +10,7 @@ import json
 import math
 import os
 import re
+import shutil
 import sys
 import time
 import traceback
@@ -400,11 +401,11 @@ def place_lyrics(tl, template, song, settings, o, log):
     by_name = resolve_section_templates(styles, template, log)
 
     def template_for(section):
+        """The style of the most specific matching name: 'Chorus 3' beats 'Chorus'."""
         sec = (section or "").lower()
-        for prefix, name in styles:
-            if sec.startswith(prefix):
-                return by_name[name]
-        return template
+        hits = [(len(prefix), name) for prefix, name in styles if sec.startswith(prefix)
+                and (len(sec) == len(prefix) or not sec[len(prefix)].isalnum())]   # 'Verse 1' isn't 'Verse 1b'
+        return by_name[max(hits)[1]] if hits else template
 
     lyr = ensure_track(tl, LYRIC_TRACK)
     clear_track(tl, lyr)
@@ -669,6 +670,60 @@ def guess_folder():
         return None
 
 
+def lyrics_stale(f, tl):
+    """True when lyrics.lrc was saved after the lyrics were last placed on this timeline."""
+    try:
+        link = read_project_json(f).get("resolve") or {}
+        return bool(tl and link.get("timeline") == tl.GetName() and link.get("lyrics_from")
+                    and os.path.getmtime(os.path.join(f, "lyrics.lrc")) > link["lyrics_from"] + 1)
+    except OSError:
+        return False
+
+
+def song_sections(song):
+    """Section names in song order, each once: ['Verse 1', 'Pre-Chorus 1', 'Chorus 1', ...]."""
+    out = []
+    for l in song.lines:
+        if l.section and l.section not in out:
+            out.append(l.section)
+    return out
+
+
+def section_choices(names):
+    """What the section picker offers: each kind of section ('Chorus', covering Chorus 1-3) first,
+    then every single section. Returns [(shown text, name to use), ...]."""
+    groups = {}
+    for n in names:
+        base = re.sub(r"\s*\d+\w?$", "", n).strip() or n
+        groups.setdefault(base, []).append(n)
+    out = []
+    for base, members in groups.items():
+        if len(members) > 1 or members[0] != base:
+            out.append((f"{base}  (all {len(members)})" if len(members) > 1 else base, base))
+    taken = {name for _, name in out}
+    out += [(n, n) for n in names if n not in taken]
+    return out
+
+
+def split_section_styles(text):
+    """'Chorus=LyricVid Karaoke; Bridge=X' -> [('Chorus', 'LyricVid Karaoke'), ('Bridge', 'X')], case kept."""
+    out = []
+    for part in re.split(r"[;\n]", text or ""):
+        if "=" in part:
+            k, v = part.split("=", 1)
+            if k.strip() and v.strip():
+                out.append((k.strip(), v.strip()))
+    return out
+
+
+def with_section_style(text, section, style):
+    """Set (or with style None, remove) one section's style in the Section styles text."""
+    pairs = [(k, v) for k, v in split_section_styles(text) if k.lower() != section.lower()]
+    if style:
+        pairs.append((section, style))
+    return "; ".join(f"{k}={v}" for k, v in pairs)
+
+
 def status_text(f):
     if not f:
         return ("No LyricVid project picked yet. Make one under 1. Song, or click Browse... "
@@ -687,7 +742,6 @@ def status_text(f):
            f"Timing from {proj.get('timing_source', '?')}. lyrics.lrc saved "
            f"{time.strftime('%Y-%m-%d %H:%M', time.localtime(lrc_time))}."]
     tl = project().GetCurrentTimeline()
-    link = proj.get("resolve") or {}
     if tl and find_track(tl, LYRIC_TRACK):
         def count(name_test):
             return sum(len(tl.GetItemListInTrack("video", k) or []) for k in range(1, tl.GetTrackCount("video") + 1)
@@ -695,7 +749,7 @@ def status_text(f):
         out.append(f"Open timeline '{tl.GetName()}': {count(lambda n: n == LYRIC_TRACK)} lyric clips, "
                    f"{count(lambda n: n.startswith('Media'))} media clips, "
                    f"background {'yes' if count(lambda n: n == BG_TRACK) else 'no'}.")
-        if link.get("timeline") == tl.GetName() and link.get("lyrics_from") and lrc_time > link["lyrics_from"] + 1:
+        if lyrics_stale(f, tl):
             out.append("lyrics.lrc changed after the lyrics were last placed here: click Re-time lyrics.")
     elif tl:
         out.append(f"The open timeline '{tl.GetName()}' has no Lyrics track: open the lyric-video timeline, "
@@ -717,77 +771,115 @@ disp = bmd.UIDispatcher(ui)
 LABEL_W = 128      # width of the label column, so every row lines up
 
 
-def label(text, w=LABEL_W):
-    return ui.Label({"Text": text, "Weight": 0, "MinimumSize": [w, 0], "MaximumSize": [w, 10000]})
+def label(text, w=LABEL_W, id_=None):
+    props = {"Text": text, "Weight": 0, "MinimumSize": [w, 0], "MaximumSize": [w, 10000]}
+    if id_:
+        props["ID"] = id_
+    return ui.Label(props)
 
 
-def row(text, *widgets):
-    """One labelled row: a fixed-width label, then the widgets sharing the rest of the width."""
-    return ui.HGroup({"Weight": 0}, [label(text)] + list(widgets))
+def row(text, *widgets, id_=None):
+    """One labelled row: a fixed-width label, then the widgets sharing the rest of the width.
+    With id_, the label gets that ID so the whole row can be hidden."""
+    return ui.HGroup({"Weight": 0}, [label(text, id_=id_)] + list(widgets))
+
+
+def tip(widget_props, text):
+    widget_props["ToolTip"] = text
+    return widget_props
 
 
 def heading(text):
     return ui.Label({"Text": f"<b>{text}</b>", "Weight": 0, "MinimumSize": [0, 22]})
 
 
-def check(id_, text, on=False):
-    return ui.CheckBox({"ID": id_, "Text": text, "Checked": on, "Weight": 1})
+def check(id_, text, on=False, tooltip=""):
+    return ui.CheckBox({"ID": id_, "Text": text, "Checked": on, "Weight": 1, "ToolTip": tooltip})
+
+
+MAIN_STYLE = "(main style)"
 
 
 win = disp.AddWindow({"ID": "LyricVidWin", "WindowTitle": "LyricVid", "Geometry": [160, 40, 660, 960]}, ui.VGroup([
     heading("Where you left off"),
-    ui.TextEdit({"ID": "Status", "ReadOnly": True, "Weight": 0.35, "MinimumSize": [0, 150]}),
+    ui.TextEdit({"ID": "Status", "ReadOnly": True, "Weight": 3, "MinimumSize": [0, 150]}),
 
-    heading("1. Song"),
-    row("Project folder", ui.LineEdit({"ID": "Folder", "Weight": 1}),
-        ui.Button({"ID": "Browse", "Text": "Browse...", "Weight": 0}),
-        ui.Button({"ID": "OpenFolder", "Text": "Open", "Weight": 0})),
-    row("New song: link", ui.LineEdit({"ID": "Url", "Weight": 1, "PlaceholderText": "YouTube Music URL"})),
-    ui.HGroup({"Weight": 0.25}, [
-        ui.VGroup({"Weight": 0}, [label("Lyrics"),
-                                  ui.Label({"Text": "[Chorus] and blank lines start sections", "WordWrap": True, "Weight": 1,
-                                            "MinimumSize": [LABEL_W, 0], "MaximumSize": [LABEL_W, 10000],
-                                            "Alignment": {"AlignTop": True}})]),
-        ui.TextEdit({"ID": "Lyrics", "Weight": 1, "MinimumSize": [0, 70]}),
-    ]),
-    row("", ui.Button({"ID": "Create", "Text": "Download && time lyrics", "Weight": 1})),
+    ui.HGroup({"Weight": 0}, [
+        heading("1. Song"),
+        ui.Label({"Text": "", "Weight": 1}),
+        ui.Button(tip({"ID": "NewSong", "Text": "New song...", "Weight": 0},
+                      "Make a new project from a YouTube Music link and the lyrics"))]),
+    row("Project folder", ui.LineEdit(tip({"ID": "Folder", "Weight": 1},
+                                          "The LyricVid project folder (the one with project.json)")),
+        ui.Button(tip({"ID": "Browse", "Text": "Browse...", "Weight": 0}, "Pick another project folder")),
+        ui.Button(tip({"ID": "OpenFolder", "Text": "Open", "Weight": 0}, "Show the folder in Explorer"))),
+    row("Timing", ui.Button(tip({"ID": "Sync", "Text": "Fix timing by ear", "Weight": 1},
+                                "Opens sync.html: play the song and tap Space on each line. "
+                                "Then click Save lyrics.lrc there.")),
+        ui.Button(tip({"ID": "LoadTiming", "Text": "Load saved timing...", "Weight": 1},
+                      "Pick the lyrics.lrc that sync.html saved (usually in Downloads). "
+                      "The old one is kept as lyrics.lrc.bak."))),
 
     heading("2. Look"),
-    row("Installed style", ui.ComboBox({"ID": "Style", "Weight": 1}),
-        ui.Button({"ID": "UseStyle", "Text": "Add to pool", "Weight": 0})),
-    row("Main style (pool)", ui.ComboBox({"ID": "Template", "Weight": 1}),
-        ui.Button({"ID": "Refresh", "Text": "Refresh", "Weight": 0})),
+    row("Installed style", ui.ComboBox(tip({"ID": "Style", "Weight": 1},
+                                           "Title styles from presets.json, installed with lyricvid_templates.py")),
+        ui.Button(tip({"ID": "UseStyle", "Text": "Add to pool", "Weight": 0},
+                      "Put this style in the Media Pool so the panel can place it"))),
+    row("Main style (pool)", ui.ComboBox(tip({"ID": "Template", "Weight": 1},
+                                             "The style used for every lyric, except sections given their own below")),
+        ui.Button(tip({"ID": "Refresh", "Text": "Refresh", "Weight": 0},
+                      "Re-read the Media Pool and the project status"))),
     ui.Label({"ID": "Hint", "WordWrap": True, "Weight": 0, "MinimumSize": [0, 52], "Text":
-              "If 'Add to pool' can't do it: drag the style from Effects > Titles > LyricVid onto any "
-              "timeline, delete it there (it stays in the Media Pool), then click Refresh. "
-              "A Text+ you styled yourself works too."}),
-    row("Section styles", ui.LineEdit({"ID": "Sections", "Weight": 1,
-                                       "PlaceholderText": "Chorus=LyricVid Karaoke; Bridge=LyricVid Spin In"})),
-    row("Text", check("Upper", "UPPERCASE"), check("NextLine", "Show next line", True),
-        check("Vertical", "Vertical 9:16")),
-    row("Wrap after", ui.SpinBox({"ID": "Wrap", "Minimum": 0, "Maximum": 200, "Value": 42, "Weight": 0}),
+              "No title in the Media Pool yet. If 'Add to pool' can't do it: drag the style from "
+              "Effects > Titles > LyricVid onto any timeline, delete it there (it stays in the Media Pool), "
+              "then click Refresh. A Text+ you styled yourself works too."}),
+    row("Song sections", ui.Label({"ID": "SectionList", "Text": "", "WordWrap": True, "Weight": 1, "MinimumSize": [0, 34]})),
+    row("Style a section", ui.ComboBox(tip({"ID": "SecPick", "Weight": 1},
+                                           "A section name covers every section that starts with it: "
+                                           "'Chorus' is Chorus 1, 2 and 3")),
+        ui.ComboBox(tip({"ID": "SecStyle", "Weight": 1}, "Style for that section. (main style) removes it.")),
+        ui.Button(tip({"ID": "SecSet", "Text": "Set", "Weight": 0}, "Add this section's style to the list below"))),
+    row("Section styles", ui.LineEdit(tip({"ID": "Sections", "Weight": 1,
+                                           "PlaceholderText": "Chorus=LyricVid Karaoke; Bridge=LyricVid Spin In"},
+                                          "Section=Style pairs, separated by ;  The most specific name wins, "
+                                          "so 'Chorus 3' beats 'Chorus'."))),
+    row("Text", check("Upper", "UPPERCASE"),
+        check("NextLine", "Show next line", True, "The coming lyric, small and dimmed, under the current one"),
+        check("Vertical", "Vertical 9:16", tooltip="1080x1920 for Shorts, Reels and TikTok")),
+    row("Wrap after", ui.SpinBox(tip({"ID": "Wrap", "Minimum": 0, "Maximum": 200, "Value": 42, "Weight": 0},
+                                     "Longer lines break in two near the middle")),
         ui.Label({"Text": "characters (0 = never)", "Weight": 1})),
 
     heading("3. Music &amp; media"),
-    row("Beat markers", ui.ComboBox({"ID": "BeatMarkers", "Weight": 0}),
-        check("Background", "Album art background", True)),
-    row("Media", check("Media", "Auto-place the media/ folder", True),
+    row("Beat markers", ui.ComboBox(tip({"ID": "BeatMarkers", "Weight": 0},
+                                        "Markers on the song clip, for cutting on the beat")),
+        check("Background", "Album art background", True, "Blurred album art with the sharp cover on top")),
+    row("Media", check("Media", "Auto-place the media/ folder", True,
+                       "Put the pictures and clips from the project's media/ folder on the Media tracks"),
         ui.Label({"Text": "Tracks", "Weight": 0}),
-        ui.SpinBox({"ID": "Layers", "Minimum": 1, "Maximum": 8, "Value": 2, "Weight": 0})),
-    row("Cut every", ui.SpinBox({"ID": "Every", "Minimum": 1, "Maximum": 64, "Value": 8, "Weight": 0}),
+        ui.SpinBox(tip({"ID": "Layers", "Minimum": 1, "Maximum": 8, "Value": 2, "Weight": 0},
+                       "How many Media tracks to make under the lyrics"))),
+    row("Cut every", ui.SpinBox(tip({"ID": "Every", "Minimum": 1, "Maximum": 64, "Value": 8, "Weight": 0},
+                                    "8 beats = two bars")),
         ui.Label({"Text": "beats, or by", "Weight": 0}),
-        ui.ComboBox({"ID": "MediaMode", "Weight": 0}),
+        ui.ComboBox(tip({"ID": "MediaMode", "Weight": 0},
+                        "beats: every N beats. sections: one per song section. even: spread evenly")),
         ui.Label({"Text": "", "Weight": 1})),
     row("Pictures", check("KenBurns", "Slow zoom/pan", True), check("Shuffle", "Shuffle order")),
 
     heading("4. Build"),
-    ui.HGroup({"Weight": 0}, [ui.Button({"ID": "Build", "Text": "Build new timeline", "MinimumSize": [0, 28]}),
-                              ui.Button({"ID": "Update", "Text": "Re-time lyrics", "MinimumSize": [0, 28]})]),
-    ui.HGroup({"Weight": 0}, [ui.Button({"ID": "DoMedia", "Text": "Redo media"}),
-                              ui.Button({"ID": "DoBg", "Text": "Redo background"}),
-                              ui.Button({"ID": "DoBeats", "Text": "Redo beat markers"})]),
+    ui.HGroup({"Weight": 0}, [
+        ui.Button(tip({"ID": "Build", "Text": "Build new timeline", "MinimumSize": [0, 28]},
+                      "Makes a new timeline with everything above. Timelines you already have are kept.")),
+        ui.Button(tip({"ID": "Update", "Text": "Re-time lyrics", "MinimumSize": [0, 28]},
+                      "Replaces only the Lyrics and Next line clips on the open timeline"))]),
+    ui.HGroup({"Weight": 0}, [
+        ui.Button(tip({"ID": "DoMedia", "Text": "Redo media"}, "Re-place the media/ folder on the open timeline. "
+                                                                "Media you added by hand from elsewhere stays.")),
+        ui.Button(tip({"ID": "DoBg", "Text": "Redo background"}, "Render and place the album art background again")),
+        ui.Button(tip({"ID": "DoBeats", "Text": "Redo beat markers"}, "Replace the beat or bar markers"))]),
     heading("Log"),
-    ui.TextEdit({"ID": "Log", "ReadOnly": True, "Weight": 0.25, "MinimumSize": [0, 80]}),
+    ui.TextEdit({"ID": "Log", "ReadOnly": True, "Weight": 2, "MinimumSize": [0, 80]}),
 ]))
 itm = win.GetItems()
 pool_titles = []
@@ -803,10 +895,61 @@ def log(msg):
 
 
 def show_status(f=None):
+    f = f if f is not None else current_folder()
     try:
-        itm["Status"].PlainText = status_text(f if f is not None else current_folder())
+        itm["Status"].PlainText = status_text(f)
     except Exception as e:
         itm["Status"].PlainText = f"(couldn't read the project: {e})"
+    stale = False
+    try:
+        stale = bool(f) and lyrics_stale(f, project().GetCurrentTimeline())
+    except Exception:
+        pass
+    itm["Update"].Text = "Re-time lyrics  (lyrics.lrc changed)" if stale else "Re-time lyrics"
+    itm["Update"].StyleSheet = "font-weight: bold; color: #e8a33d;" if stale else ""
+
+
+section_keys = []      # names behind the section picker's entries
+
+
+def fill_sections(f):
+    """List the song's sections and offer them in the section-style picker."""
+    global section_keys
+    try:
+        names = song_sections(load(f)[0]) if f else []
+    except Exception:
+        names = []
+    itm["SectionList"].Text = ", ".join(names) if names else "(no sections: add [Verse] / [Chorus] headers, " \
+                                                             "or blank lines, to the lyrics)"
+    choices = section_choices(names)
+    section_keys = [key for _, key in choices]
+    itm["SecPick"].Clear()
+    for shown, _ in choices:
+        itm["SecPick"].AddItem(shown)
+    show_section_style()
+
+
+def show_section_style(ev=None):
+    """Point the style picker at the style the chosen section has now."""
+    i = itm["SecPick"].CurrentIndex
+    if not (0 <= i < len(section_keys)):
+        return
+    current = dict((k.lower(), v) for k, v in split_section_styles(itm["Sections"].Text)).get(section_keys[i].lower())
+    names = [MAIN_STYLE] + [c.GetName() for c in pool_titles]
+    itm["SecStyle"].CurrentIndex = names.index(current) if current in names else 0
+
+
+def set_section_style(ev=None):
+    i = itm["SecPick"].CurrentIndex
+    if not (0 <= i < len(section_keys)):
+        return
+    style = itm["SecStyle"].CurrentText
+    itm["Sections"].Text = with_section_style(itm["Sections"].Text, section_keys[i],
+                                              None if style == MAIN_STYLE else style)
+    f = current_folder()
+    if f:
+        remember(f)
+    log(f"{section_keys[i]}: {style}. Click Re-time lyrics (or Build) to use it.")
 
 
 def current_folder():
@@ -824,6 +967,13 @@ def refresh(ev=None):
     if not pool_titles:
         itm["Template"].AddItem("(no titles in the Media Pool yet)")
     select_template(current)
+    itm["Hint"].Hidden = bool(pool_titles)
+    itm["SecStyle"].Clear()
+    for n in [MAIN_STYLE] + [c.GetName() for c in pool_titles]:
+        itm["SecStyle"].AddItem(n)
+    show_section_style()
+    if ev is not None:              # the Refresh button: also re-read the project
+        show_status()
 
 
 def select_template(name):
@@ -910,6 +1060,7 @@ def recall(f):
     if pnl.get("template"):
         select_template(pnl["template"])
     itm["Vertical"].Checked = bool(s.get("vertical") or s.get("height", 1080) > s.get("width", 1920))
+    fill_sections(f)
     show_status(f)
 
 
@@ -924,17 +1075,55 @@ def guarded(fn):
     return run
 
 
-@guarded
-def on_create():
-    url, text = itm["Url"].Text.strip(), itm["Lyrics"].PlainText
-    if not url or not text.strip():
-        raise RuntimeError("Paste a YouTube Music URL and the lyrics first.")
-    log("working... (Resolve may look frozen while the song downloads)")
-    settings = {"width": 1080, "height": 1920, "vertical": True} if itm["Vertical"].Checked else {}
-    f = LV.create_project(url, text, PROJECTS, settings=settings, log=log)
-    recall(str(f))
-    remember_folder(str(f))
-    log(f"project ready: {f}\nCheck timing in sync.html if needed, then Build.")
+new_song_win = None
+
+
+def open_new_song(ev=None):
+    """A separate small window for starting a new song, so the main panel stays about the open project."""
+    global new_song_win
+    if new_song_win is not None:
+        new_song_win.Show()
+        new_song_win.Raise()
+        return
+    dlg = disp.AddWindow({"ID": "LyricVidNew", "WindowTitle": "LyricVid - new song", "Geometry": [220, 120, 560, 520]},
+                         ui.VGroup([
+        row("Song link", ui.LineEdit({"ID": "NewUrl", "Weight": 1, "PlaceholderText": "YouTube Music URL"})),
+        ui.Label({"Text": "Lyrics: one line per lyric. [Chorus] headers and blank lines start sections. "
+                          "A pasted .lrc keeps its times.", "WordWrap": True, "Weight": 0, "MinimumSize": [0, 34]}),
+        ui.TextEdit({"ID": "NewLyrics", "Weight": 1}),
+        ui.HGroup({"Weight": 0}, [check("NewVertical", "Vertical 9:16", tooltip="1080x1920 for Shorts, Reels and TikTok"),
+                                  ui.Button({"ID": "NewCancel", "Text": "Cancel", "Weight": 0}),
+                                  ui.Button({"ID": "NewCreate", "Text": "Download && time lyrics", "Weight": 0})]),
+        ui.Label({"ID": "NewNote", "Text": "Resolve may look frozen for a minute while the song downloads.",
+                  "Weight": 0}),
+    ]))
+    d = dlg.GetItems()
+
+    def create(ev=None):
+        url, text = d["NewUrl"].Text.strip(), d["NewLyrics"].PlainText
+        if not url or not text.strip():
+            d["NewNote"].Text = "Paste a YouTube Music link and the lyrics first."
+            return
+        d["NewNote"].Text = "Working... see the log in the main window."
+        log("making a new project... (Resolve may look frozen while the song downloads)")
+        try:
+            settings = {"width": 1080, "height": 1920, "vertical": True} if d["NewVertical"].Checked else {}
+            f = str(LV.create_project(url, text, PROJECTS, settings=settings, log=log))
+        except Exception as e:
+            log(f"ERROR: {e}")
+            print(traceback.format_exc())
+            d["NewNote"].Text = f"Didn't work: {e}"
+            return
+        dlg.Hide()
+        remember_folder(f)
+        recall(f)
+        log(f"project ready: {f}. Check the timing (Fix timing by ear) if needed, then Build new timeline.")
+
+    dlg.On.NewCreate.Clicked = create
+    dlg.On.NewCancel.Clicked = lambda ev: dlg.Hide()
+    dlg.On.LyricVidNew.Close = lambda ev: dlg.Hide()
+    new_song_win = dlg
+    dlg.Show()
 
 
 def on_browse(ev=None):
@@ -948,6 +1137,7 @@ def on_folder_done(ev=None):
     if f:
         recall(f)
     else:
+        fill_sections(None)
         show_status(None)
 
 
@@ -1012,12 +1202,41 @@ def on_open():
     os.startfile(folder()) if hasattr(os, "startfile") else None
 
 
+@guarded
+def on_sync():
+    page = os.path.join(folder(), "sync.html")
+    if not os.path.isfile(page):
+        LV.export_all(folder(), log)
+    os.startfile(page) if hasattr(os, "startfile") else None
+    log("sync.html opened in your browser. Space stamps a line, B adds a break, Backspace undoes. "
+        "When done, click Save lyrics.lrc there, then 'Load saved timing...' here.")
+
+
+@guarded
+def on_load_timing():
+    f = folder()
+    downloads = os.path.join(os.path.expanduser("~"), "Downloads")
+    picked = fu.RequestFile(downloads if os.path.isdir(downloads) else f)
+    if not picked:
+        return
+    picked = str(picked)
+    target = os.path.join(f, "lyrics.lrc")
+    if os.path.normcase(os.path.abspath(picked)) == os.path.normcase(os.path.abspath(target)):
+        raise RuntimeError("That is the project's own lyrics.lrc. Pick the one sync.html saved.")
+    LV.parse_lyrics(open(picked, encoding="utf-8").read())    # refuse anything that isn't lyrics
+    shutil.copyfile(target, target + ".bak")
+    shutil.copyfile(picked, target)
+    LV.export_all(f, log)
+    LV.add_history(f, f"Loaded new timing from {os.path.basename(picked)} (old one in lyrics.lrc.bak)")
+    fill_sections(f)
+    log("New timing loaded. Click Re-time lyrics to put it on the timeline.")
+
+
 def on_close(ev):
     disp.ExitLoop()
 
 
 win.On.LyricVidWin.Close = on_close
-win.On.Create.Clicked = lambda ev: on_create()
 win.On.Browse.Clicked = on_browse
 win.On.Folder.EditingFinished = on_folder_done
 win.On.Refresh.Clicked = refresh
@@ -1028,6 +1247,12 @@ win.On.DoMedia.Clicked = lambda ev: on_media()
 win.On.DoBg.Clicked = lambda ev: on_bg()
 win.On.DoBeats.Clicked = lambda ev: on_beats()
 win.On.OpenFolder.Clicked = lambda ev: on_open()
+win.On.Sync.Clicked = lambda ev: on_sync()
+win.On.LoadTiming.Clicked = lambda ev: on_load_timing()
+win.On.NewSong.Clicked = open_new_song
+win.On.SecPick.CurrentIndexChanged = show_section_style
+win.On.SecSet.Clicked = set_section_style
+win.On.Sections.EditingFinished = show_section_style
 
 for n in installed_template_names():
     itm["Style"].AddItem(n)
@@ -1036,7 +1261,10 @@ start = guess_folder()
 if start:
     recall(start)
 else:
+    fill_sections(None)
     show_status(None)
 win.Show()
+if not start:
+    open_new_song()         # no project yet: start with a new song
 disp.RunLoop()
 win.Hide()

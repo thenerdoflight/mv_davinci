@@ -32,10 +32,14 @@ Open it from **Workspace → Scripts → LyricVid** (this works in the free vers
 
 The box at the top, **Where you left off**, opens on the project behind the timeline you have open (or the last one you used). It shows the lyrics and timeline state and the last things done to the project, from the panel or the command line. It also tells you when `lyrics.lrc` changed after the lyrics were last placed, so you know to re-time.
 
-1. **Song:** paste the YouTube Music link and the lyrics, then click **Download & time lyrics**. Or click **Browse…** to open a project folder you already made.
+Hover over any control to see what it does. **Re-time lyrics** turns orange when `lyrics.lrc` is newer than the lyrics on the timeline.
+
+1. **Song**
+   - **New song…** opens a small window: paste the YouTube Music link and the lyrics, then click **Download & time lyrics**. Or click **Browse…** to open a project folder you already made.
+   - **Fix timing by ear** opens `sync.html`. When you're done there, click **Save lyrics.lrc**, then **Load saved timing…** in the panel and pick that file. The old timing is kept as `lyrics.lrc.bak`.
 2. **Look**
    - **Main style:** pick an installed style and click **Add to pool**. If Resolve won't let a script do that, drag the style from **Effects → Titles → LyricVid** onto any timeline once and delete it from the timeline again. It stays in the Media Pool. Then click **Refresh**. Any Fusion title in the Media Pool works, including a Text+ you styled yourself.
-   - **Section styles:** give parts of the song their own style, for example `Chorus=LyricVid Big Center; Bridge=LyricVid Spin In`. A name matches every section that starts with it, so `Verse` covers *Verse 1* and *Verse 2*.
+   - **Section styles:** give parts of the song their own style. **Song sections** lists the song's sections. Pick one in **Style a section**, pick a style, and click **Set**. You can also type the list, for example `Chorus=LyricVid Big Center; Bridge=LyricVid Spin In`. A name covers every section that starts with it, so `Verse` covers *Verse 1* and *Verse 2*. The most specific name wins, so `Chorus 3=…` overrides `Chorus=…` for the last chorus.
    - **Show next line**, **UPPERCASE**, **Wrap after N characters**, and **Vertical 9:16** (1080×1920 for Shorts, Reels and TikTok, with the lyrics raised above the app buttons).
 3. **Music & media**
    - **Beat markers:** bars, every beat, or none.
