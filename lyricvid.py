@@ -862,11 +862,11 @@ def waveform_peaks(path: Path) -> Optional[str]:
     return base64.b64encode((np.sqrt(np.clip(x / top, 0, 1)) * 255).astype(np.uint8).tobytes()).decode("ascii")
 
 
-def write_sync_page(song: Song, audio: Path, folder: Path) -> None:
+def write_sync_page(song: Song, audio: Path, folder: Path, fps="30") -> None:
     folder, audio = Path(folder), Path(audio)
     tpl = (HERE / "sync_template.html").read_text(encoding="utf-8")
     vocals = find_vocals(folder)
-    data = {"title": song.title, "artist": song.artist, "audio": audio.name,
+    data = {"title": song.title, "artist": song.artist, "audio": audio.name, "fps": str(fps),
             "peaks": {"rate": PEAKS_PER_SECOND, "song": waveform_peaks(audio),
                       "vocals": waveform_peaks(vocals) if vocals else None,
                       "vocals_name": vocals.name if vocals else None},
@@ -1190,7 +1190,7 @@ def export_all(folder: Path, log=print) -> None:
     base = slugify(f"{song.artist} {song.title}")
     write_fcpxml(song, s, audio, folder / f"{base}.fcpxml")
     write_srt(song, s, folder / f"{base}.srt")
-    write_sync_page(song, audio, folder)
+    write_sync_page(song, audio, folder, s.get("fps", "30"))
     log(f"  wrote {base}.fcpxml, {base}.srt, sync.html  ({len(timed_events(song, s))} lyric clips)")
 
 

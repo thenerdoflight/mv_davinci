@@ -5,109 +5,130 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Lyric Sync</title>
 <style>
-  :root { --bg:#16171b; --panel:#202228; --text:#e8e8ea; --dim:#a0a2ab; --accent:#ff5a5f; --ok:#4cc38a; --sung:#f5c84c; }
-  * { box-sizing: border-box; }
-  body { margin:0; background:var(--bg); color:var(--text); font:15px/1.4 system-ui, sans-serif; }
-  header { position:sticky; top:0; background:var(--panel); padding:14px 16px; border-bottom:1px solid #000; z-index:2; }
-  h1 { margin:0 0 8px; font-size:18px; }
-  audio { width:100%; }
-  .row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-top:8px; }
-  button, select { background:#2d3038; color:var(--text); border:1px solid #3a3d47; border-radius:6px; padding:6px 10px; font:inherit; cursor:pointer; }
+  :root {
+    --bg:#16171b; --panel:#202228; --panel2:#2a2c33; --line:#33363f; --text:#e8e8ea; --dim:#a0a2ab;
+    --accent:#ff5a5f; --ok:#4cc38a; --sung:#f5c84c; --sel:#f5a623; --play:#e5484d;
+    --clip-line:#6b4f9c; --clip-line-cur:#8a68c4; --clip-word:#3a6ea5; --clip-word-own:#2f5d8c; --clip-word-est:#3a4250;
+    --clip-audio:#2d5a3c; --wave-song:#7fbf8f; --wave-voc:#8fd3f0; --tl-h:300px;
+  }
+  * { box-sizing:border-box; }
+  html, body { height:100%; }
+  body { margin:0; background:var(--bg); color:var(--text); font:14px/1.4 system-ui, sans-serif; display:flex; flex-direction:column; overflow:hidden; }
+  header { background:var(--panel); padding:10px 14px; border-bottom:1px solid #000; display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
+  h1 { margin:0; font-size:16px; font-weight:600; margin-right:auto; }
+  audio { display:none; }
+  button, select { background:#2d3038; color:var(--text); border:1px solid #3a3d47; border-radius:6px; padding:5px 10px; font:inherit; cursor:pointer; }
+  button:hover { background:#353845; }
   button.primary { background:var(--accent); border-color:var(--accent); color:#111; font-weight:600; }
   button.on { background:var(--sung); border-color:var(--sung); color:#111; }
-  .help { color:var(--dim); font-size:13px; margin-top:8px; }
-  .help b { color:var(--text); font-weight:600; }
-  .help summary { cursor:pointer; }
-  .help[open] summary { margin-bottom:6px; }
-  kbd { background:#2d3038; border:1px solid #444; border-radius:4px; padding:0 5px; font-size:12px; }
-  #sel { color:var(--sung); font-size:13px; min-height:1.4em; margin-top:6px; }
-  ol { list-style:none; margin:0; padding:8px 16px 50vh; }
-  li { display:flex; gap:12px; padding:6px 10px; border-radius:6px; cursor:pointer; align-items:baseline; }
-  li:hover { background:#1d1f25; }
-  li .t { font-family:ui-monospace, monospace; color:var(--dim); width:72px; flex:none; }
-  li.timed .t { color:var(--ok); }
-  li.cursor { outline:2px solid var(--accent); }
-  li.playing { background:#2a2c34; }
-  li.brk .x { color:var(--dim); font-style:italic; }
-  li .del { margin-left:auto; color:var(--dim); visibility:hidden; }
-  li:hover .del { visibility:visible; }
+  .tc { font-family:ui-monospace, monospace; font-size:15px; color:var(--sung); min-width:108px; text-align:right; }
+  #banner { display:none; background:#3b2f12; color:var(--sung); padding:8px 14px; gap:10px; align-items:center; }
+  #banner.show { display:flex; }
+  #list { flex:1; overflow:auto; padding:6px 14px 20px; }
+  .sec { color:var(--accent); font-size:12px; text-transform:uppercase; letter-spacing:.06em; padding:12px 8px 2px; }
+  .row { display:flex; gap:12px; padding:4px 8px; border-radius:6px; cursor:pointer; align-items:baseline; }
+  .row:hover { background:#1d1f25; }
+  .row .t { font-family:ui-monospace, monospace; color:var(--dim); width:96px; flex:none; font-size:12.5px; }
+  .row.timed .t { color:var(--ok); }
+  .row.cursor { box-shadow:inset 3px 0 var(--accent); background:#1d1f25; }
+  .row.selline { outline:2px solid var(--sel); }
+  .row.playing { background:#2a2c34; }
+  .row.brk .x { color:var(--dim); font-style:italic; }
   .w { padding:1px 2px; border-radius:4px; color:var(--dim); }
   .w.timed { color:var(--text); }
   .w.sung { color:var(--sung); }
   .w.next { outline:1px dashed var(--sung); }
-  .w.sel { background:var(--sung); color:#111; }
+  .w.sel { background:var(--sel); color:#111; }
   .w.cont { border-left:1px dotted var(--dim); border-radius:0 4px 4px 0; padding-left:0; }
   .w:hover { background:#353845; }
-  .est { color:var(--dim); font-size:12px; margin-left:6px; }
-  .sec { color:var(--accent); font-size:12px; text-transform:uppercase; letter-spacing:.06em; padding:14px 10px 2px; }
-  body { padding-bottom:240px; }
-  #tl { position:fixed; left:0; right:0; bottom:0; background:var(--panel); border-top:1px solid #000; z-index:3; }
-  #tl .bar { display:flex; gap:8px; align-items:center; padding:6px 12px; font-size:13px; color:var(--dim); flex-wrap:wrap; }
+  .est { color:var(--dim); font-size:11.5px; margin-left:6px; }
+  #split { height:6px; background:#000; cursor:ns-resize; flex:none; border-top:1px solid #3a3d47; }
+  #split:hover { background:#3a3d47; }
+  #tl { height:var(--tl-h); flex:none; background:var(--panel); display:flex; flex-direction:column; }
+  #tl .bar { display:flex; gap:8px; align-items:center; padding:5px 10px; font-size:12.5px; color:var(--dim); flex-wrap:wrap; }
   #tl .bar button { padding:2px 9px; }
   #tl .bar .info { margin-left:auto; color:var(--sung); font-family:ui-monospace, monospace; }
-  #wave { height:180px; width:100%; display:block; cursor:crosshair; touch-action:none; }
-  @media (max-width: 760px) { #tl .bar .hint { display:none; } }
+  #wave { flex:1; width:100%; display:block; touch-action:none; min-height:120px; }
+  .menu { position:fixed; z-index:20; background:#24262d; border:1px solid #444856; border-radius:8px; padding:4px; min-width:250px;
+          box-shadow:0 8px 28px rgba(0,0,0,.5); font-size:13px; }
+  .menu .it { display:flex; justify-content:space-between; gap:24px; padding:5px 10px; border-radius:5px; cursor:pointer; }
+  .menu .it:hover { background:#3a3d4a; }
+  .menu .it.off { color:#6c6f7a; pointer-events:none; }
+  .menu .it kbd { color:var(--dim); font:12px ui-monospace, monospace; background:none; border:0; }
+  .menu .sep { height:1px; background:#3a3d47; margin:4px 6px; }
+  .menu .hd { color:var(--dim); font-size:11.5px; padding:4px 10px 2px; text-transform:uppercase; letter-spacing:.05em; }
+  #toast { position:fixed; right:16px; bottom:16px; background:#24262d; border:1px solid #444856; border-radius:8px; padding:10px 14px;
+           max-width:420px; z-index:30; opacity:0; transition:opacity .25s; pointer-events:none; }
+  #toast.show { opacity:1; }
+  #keys { position:fixed; inset:0; background:rgba(0,0,0,.6); z-index:40; display:none; align-items:center; justify-content:center; }
+  #keys.show { display:flex; }
+  #keys .box { background:var(--panel); border:1px solid #444856; border-radius:10px; padding:18px 22px; max-width:760px; max-height:85vh; overflow:auto; }
+  #keys table { border-collapse:collapse; font-size:13px; }
+  #keys td { padding:3px 14px 3px 0; vertical-align:top; }
+  #keys td:first-child { white-space:nowrap; font-family:ui-monospace, monospace; color:var(--sung); }
+  #keys h2 { font-size:15px; margin:0 0 10px; }
 </style>
 </head>
 <body>
 <header>
   <h1 id="title"></h1>
-  <audio id="a" controls preload="auto"></audio>
-  <div class="row">
-    <button id="play" class="primary">Play / Pause (P)</button>
-    <button id="mode">Stamping: lines (W)</button>
-    <label>Speed <select id="speed"><option>0.5</option><option>0.75</option><option selected>1</option></select></label>
-    <label>Nudge all <button data-n="-0.1">-0.1s</button><button data-n="0.1">+0.1s</button></label>
-    <button id="dl" class="primary">Save lyrics.lrc</button>
-  </div>
-  <details class="help">
-    <summary><kbd>Space</kbd> stamp · <kbd>W</kbd> lines/words · click a word, then <kbd>[</kbd> <kbd>]</kbd> to move it ·
-      <kbd>L</kbd> replay line · <u>all keys</u></summary>
-    <b>Lines:</b> <kbd>Space</kbd> stamps the outlined line and moves on · <kbd>B</kbd> adds a break (lyrics leave the screen) ·
-    <kbd>Backspace</kbd> undo · <kbd>&larr;</kbd>/<kbd>&rarr;</kbd> seek 3s · <kbd>L</kbd> replay the outlined line · click a line to jump to it.<br>
-    <b>Words</b> (karaoke): <kbd>W</kbd> switches <kbd>Space</kbd> to stamp each word of the outlined line as it's sung.
-    Or click one word, then <kbd>[</kbd>/<kbd>]</kbd> move it 0.05s earlier/later (<kbd>Shift</kbd>: 0.25s), <kbd>Enter</kbd> sets it to now,
-    <kbd>Esc</kbd> lets go. <kbd>S</kbd> splits the picked word into parts timed separately (por|tion), <kbd>J</kbd> joins them back. With no word picked, <kbd>[</kbd>/<kbd>]</kbd> move the whole outlined line.<br>
-    Then click <b>Save lyrics.lrc</b> and, in Resolve's LyricVid panel, <b>Load saved timing...</b>
-    (or run <code>python lyricvid.py build &lt;folder&gt; --lrc &lt;saved file&gt;</code>).
-  </details>
-  <div id="sel"></div>
+  <span class="tc" id="tc" title="Timeline timecode, as in Resolve">01:00:00:00</span>
+  <button id="play" title="Space">&#9654; Play</button>
+  <button id="mode" title="W: what M stamps">Stamp: lines (W)</button>
+  <label>Speed <select id="speed"><option>0.5</option><option>0.75</option><option selected>1</option></select></label>
+  <button id="keysbtn" title="?">Shortcuts (?)</button>
+  <button id="save" class="primary" title="Ctrl+S">Save lyrics.lrc</button>
 </header>
-<ol id="list"></ol>
+<div id="banner"><span id="bannertext"></span><button id="restore">Restore</button><button id="discard">Discard</button></div>
+<div id="list"></div>
+<div id="split" title="Drag to resize the timeline"></div>
 <div id="tl">
   <div class="bar">
-    <span>Timeline</span>
-    <button id="zout" title="Zoom out (-)">&minus;</button><button id="zin" title="Zoom in (=)">+</button>
+    <button id="zfit" title="Shift+Z">Fit</button><button id="zout" title="Ctrl+-">&minus;</button><button id="zin" title="Ctrl+=">+</button>
     <button id="follow" class="on" title="Keep the playhead in view while playing">Follow</button>
-    <span class="hint" title="Drag a word to move its start, its right edge to move the next word, a line to move it with its words (its left edge: only the line). Drag empty space to scroll, click it to jump there. Ctrl+wheel zooms.">Drag words or lines &middot; drag empty space to scroll &middot; click to jump</span>
+    <button id="snap" class="on" title="N: snap drags to the playhead, other words and vocal onsets">Snap (N)</button>
+    <span>Right-click anything for options · drag clips or their edges · drag the ruler to scrub</span>
     <span class="info" id="tlinfo"></span>
   </div>
   <canvas id="wave"></canvas>
 </div>
+<audio id="a" preload="auto"></audio>
+<div id="menu" class="menu" hidden></div>
+<div id="toast"></div>
+<div id="keys"><div class="box"><h2>Keyboard shortcuts (Resolve-style)</h2><table id="keytable"></table>
+  <p style="color:var(--dim);font-size:12.5px;margin-bottom:0">Everything here is also in the right-click menu. Esc or ? closes this.</p></div></div>
 <script>
 const DATA = __DATA__;
 const a = document.getElementById('a');
 a.src = DATA.audio;
 document.getElementById('title').textContent = (DATA.artist ? DATA.artist + ' - ' : '') + DATA.title;
+const FPS = Math.round(parseFloat(DATA.fps) || 30) || 30, FRAME = 1 / (parseFloat(DATA.fps) || 30);
+const TC0 = 3600;                                    // Resolve timelines start at 01:00:00:00
 
 let items = DATA.lines.map((l, i) => ({ text: l.text, t: l.t, section: l.section, words: l.words || null, id: i }));
-let cursor = 0, wcursor = 0, undo = [], wordMode = false, sel = null;   // sel = {it, k}
-let spans = new Map();     // line item -> its word <span>s, for the live highlight
+let cursor = 0, wcursor = 0, wordMode = false, sel = null;   // sel = {it, k}: k >= 0 a word, -1 the line
+let undos = [], redos = [], dirty = false, fileHandle = null;
 
+// ------------------------------------------------------------------ time helpers
 const fmt = t => t == null ? '--:--.--' :
   String(Math.floor(t / 60)).padStart(2, '0') + ':' + (t % 60).toFixed(2).padStart(5, '0');
+function tc(t) {
+  if (t == null) return '--:--:--:--';
+  const f = Math.round((t + TC0) * FPS), p = n => String(n).padStart(2, '0');
+  return `${p(Math.floor(f / (3600 * FPS)))}:${p(Math.floor(f / (60 * FPS)) % 60)}:${p(Math.floor(f / FPS) % 60)}:${p(f % FPS)}`;
+}
 const r2 = t => Math.max(0, +t.toFixed(2));
 const sorted = () => items.slice().sort((x, y) => (x.t ?? 1e9) - (y.t ?? 1e9) || x.id - y.id);
 const lyrics = () => items.filter(x => x.text);
-
+const duration = () => a.duration || ((PEAKS.song || PEAKS.voc || []).length / RATE) || 240;
 function lineEnd(it) {
   const all = sorted(), i = all.indexOf(it);
   const nxt = all.slice(i + 1).find(x => x.t != null);
   return nxt ? nxt.t : (it.t ?? 0) + 5;
 }
 
-// every word of a line as [time or null, word]; lines without word times start all-null
-const JOIN = '\u2060';   // a piece that continues the word before it ("por" + JOIN "tion")
+// ------------------------------------------------------------------ words, and words timed in parts
+const JOIN = '⁠';   // a part that continues the word before it ("por" + JOIN "tion")
 const bare = w => w.startsWith(JOIN) ? w.slice(1) : w;
 function wordsText(ws) {
   let out = '';
@@ -119,9 +140,25 @@ function wordsOf(it) {
   if (it.words && wordsText(it.words) === ws.join(' ')) return it.words.map(w => [w[0], w[1]]);
   return ws.map(w => [null, w]);
 }
-
-// a first guess at where a word splits into syllables: vowel groups, V|CV and VC|CV
-function guessSplit(word) {
+function seedTimes(it) {     // spread over the line by length, like the panel's estimate
+  const w = wordsOf(it), t0 = it.t ?? 0, t1 = lineEnd(it), total = w.reduce((n, x) => n + bare(x[1]).length, 0) || 1;
+  let chars = 0;
+  return w.map(([, word]) => { const t = r2(t0 + (t1 - t0) * chars / total); chars += bare(word).length; return [t, word]; });
+}
+function filled(it) {        // untimed words spread evenly between their timed neighbours
+  const w = wordsOf(it);
+  if (!w.some(x => x[0] != null)) return null;
+  const start = it.t ?? w.find(x => x[0] != null)[0], end = lineEnd(it);
+  for (let k = 0; k < w.length; k++) {
+    if (w[k][0] != null) continue;
+    let j = k; while (j < w.length && w[j][0] == null) j++;
+    const lo = k ? w[k - 1][0] : start, hi = j < w.length ? w[j][0] : end;
+    for (let m = k; m < j; m++) w[m][0] = r2(lo + (hi - lo) * (m - k + (k ? 1 : 0)) / (j - k + (k ? 1 : 0)));
+    k = j;
+  }
+  return w;
+}
+function guessSplit(word) {  // vowel groups, V|CV and VC|CV
   const vowel = c => /[aeiouy]/i.test(c), groups = [];
   for (let i = 0; i < word.length;) {
     if (vowel(word[i])) { let j = i; while (j < word.length && vowel(word[j])) j++; groups.push([i, j]); i = j; } else i++;
@@ -136,183 +173,156 @@ function guessSplit(word) {
   return out + word.slice(from);
 }
 
-function splitWord(it, k) {
-  const w = wordsOf(it), piece = w[k];
-  const typed = prompt(`Split "${bare(piece[1])}" into parts that light up separately. Put a | where it breaks:`,
-                       guessSplit(bare(piece[1])));
-  if (!typed) return;
-  const parts = typed.split('|').map(x => x.trim()).filter(Boolean);
-  if (parts.length < 2) return;
-  if (parts.join('') !== bare(piece[1])) { alert(`The parts must spell "${bare(piece[1])}" exactly.`); return; }
-  undo.push({ kind: 'words', it, old: it.words, oldT: it.t });
-  const f = filled(it) || seedTimes(it);
-  const t0 = f[k][0], t1 = k + 1 < f.length ? f[k + 1][0] : lineEnd(it);
-  let chars = 0;
-  const pieces = parts.map((txt, i) => {
-    const t = r2(t0 + (t1 - t0) * chars / bare(piece[1]).length); chars += txt.length;
-    return [t, (i === 0 ? (piece[1].startsWith(JOIN) ? JOIN : '') : JOIN) + txt];
-  });
-  it.words = f.slice(0, k).concat(pieces, f.slice(k + 1));
-  sel = { it, k }; render(); showSel();
+// ------------------------------------------------------------------ undo / redo (whole-state snapshots)
+const snap = () => JSON.stringify({ items, cursor });
+function restoreSnap(s) {
+  const o = JSON.parse(s); items = o.items; cursor = o.cursor;
+  sel = null;
 }
+function checkpoint() { undos.push(snap()); if (undos.length > 300) undos.shift(); redos = []; }
+function changed() { dirty = true; saveDraft(); render(); }
+function undo() { if (!undos.length) return toast('Nothing to undo'); redos.push(snap()); restoreSnap(undos.pop()); changed(); }
+function redo() { if (!redos.length) return toast('Nothing to redo'); undos.push(snap()); restoreSnap(redos.pop()); changed(); }
 
-function joinWord(it, k) {
+// ------------------------------------------------------------------ edits
+function setWord(it, k, t) {       // keep the words in order around the moved one
   const w = wordsOf(it);
-  let at = w[k][1].startsWith(JOIN) ? k - 1 : (k + 1 < w.length && w[k + 1][1].startsWith(JOIN) ? k : -1);
-  if (at < 0) return;
-  undo.push({ kind: 'words', it, old: it.words, oldT: it.t });
-  w[at] = [w[at][0], w[at][1] + bare(w[at + 1][1])];
-  w.splice(at + 1, 1);
-  it.words = w; sel = { it, k: at }; render(); showSel();
-}
-
-// times for a line that has none yet: spread over the line by length, like the panel's estimate
-function seedTimes(it) {
-  const w = wordsOf(it), t0 = it.t ?? 0, t1 = lineEnd(it), total = w.reduce((n, x) => n + bare(x[1]).length, 0) || 1;
-  let chars = 0;
-  return w.map(([, word]) => { const t = r2(t0 + (t1 - t0) * chars / total); chars += bare(word).length; return [t, word]; });
-}
-
-// fill words that have no time yet evenly between their timed neighbours (line start / end)
-function filled(it) {
-  const w = wordsOf(it);
-  if (!w.some(x => x[0] != null)) return null;
-  const start = it.t ?? w.find(x => x[0] != null)[0], end = lineEnd(it);
-  for (let k = 0; k < w.length; k++) {
-    if (w[k][0] != null) continue;
-    let j = k; while (j < w.length && w[j][0] == null) j++;
-    const lo = k ? w[k - 1][0] : start, hi = j < w.length ? w[j][0] : end;
-    for (let m = k; m < j; m++) w[m][0] = r2(lo + (hi - lo) * (m - k + (k ? 1 : 0)) / (j - k + (k ? 1 : 0)));
-    k = j;
-  }
-  return w;
-}
-
-function render() {
-  const ol = document.getElementById('list');
-  ol.innerHTML = ''; spans = new Map();
-  const cur = lyrics()[cursor];
-  const now = a.currentTime;
-  const all = sorted();
-  let playing = null;
-  for (const it of all) if (it.t != null && it.t <= now) playing = it;
-  for (const it of all) {
-    if (it.section) { const s = document.createElement('div'); s.className = 'sec'; s.textContent = it.section; ol.appendChild(s); }
-    const li = document.createElement('li');
-    li.className = (it.t != null ? 'timed ' : '') + (it === cur ? 'cursor ' : '') + (it === playing ? 'playing ' : '') + (it.text ? '' : 'brk');
-    li.innerHTML = '<span class="t"></span><span class="x"></span>' + (it.text ? '' : '<span class="del">remove</span>');
-    li.querySelector('.t').textContent = fmt(it.t);
-    const x = li.querySelector('.x');
-    if (!it.text) x.textContent = '— break —';
-    else {
-      const w = wordsOf(it), list = [];
-      w.forEach(([t, word], k) => {
-        const s = document.createElement('span');
-        s.className = 'w' + (t != null ? ' timed' : '') + (sel && sel.it === it && sel.k === k ? ' sel' : '')
-                    + (wordMode && it === cur && k === wcursor ? ' next' : '');
-        if (word.startsWith(JOIN)) s.className += ' cont';
-        else if (k) x.appendChild(document.createTextNode(' '));
-        s.textContent = bare(word); s.title = (t != null ? fmt(t) : 'no time yet') + ' · S splits, J joins';
-        s.onclick = e => { e.stopPropagation(); pickWord(it, k); };
-        x.appendChild(s);
-        list.push(s);
-      });
-      if (!it.words) { const n = document.createElement('span'); n.className = 'est'; n.textContent = 'word times estimated'; x.appendChild(n); }
-      spans.set(it, list);
-    }
-    li.onclick = e => {
-      if (!it.text) { if (e.target.classList.contains('del')) { items = items.filter(x => x !== it); render(); } return; }
-      cursor = lyrics().indexOf(it); wcursor = 0; sel = null;
-      if (it.t != null) a.currentTime = Math.max(0, it.t - 1.5);
-      render(); showSel();
-    };
-    ol.appendChild(li);
-    if (it === cur) li.dataset.cur = '1';
-  }
-  highlight();
-}
-
-// light up the words already sung in the playing line (runs every frame while playing)
-function highlight() {
-  const now = a.currentTime;
-  for (const [it, list] of spans) {
-    const w = filled(it);
-    const inLine = it.t != null && now >= it.t && now < lineEnd(it);
-    list.forEach((s, k) => s.classList.toggle('sung', !!(inLine && w && w[k][0] <= now)));
-  }
-}
-(function loop() { if (!a.paused) highlight(); requestAnimationFrame(loop); })();
-
-function showSel() {
-  const el = document.getElementById('sel');
-  if (sel) { const w = wordsOf(sel.it)[sel.k]; el.textContent = `"${bare(w[1])}" at ${fmt(w[0])}  ·  [ / ] move it, Enter = now, S split, J join, Esc = let go`; }
-  else el.textContent = wordMode ? `Stamping words: Space marks "${(wordsOf(lyrics()[cursor] || {text: ''})[wcursor] || [, ''])[1]}"` : '';
-}
-
-function pickWord(it, k) {
-  cursor = lyrics().indexOf(it); sel = { it, k };
-  const w = wordsOf(it)[k], t = w[0] ?? (filled(it) || [])[k]?.[0];
-  if (t != null) { a.currentTime = Math.max(0, t - 0.6); }
-  render(); showSel();
-}
-
-function setWord(it, k, t) {
-  const w = wordsOf(it);
-  undo.push({ kind: 'words', it, old: it.words, oldT: it.t });
   w[k][0] = r2(t);
-  // keep the words in order: later words can't start before this one, earlier ones not after it
   for (let m = k + 1; m < w.length; m++) if (w[m][0] != null && w[m][0] < w[k][0]) w[m][0] = w[k][0];
   for (let m = k - 1; m >= 0; m--) if (w[m][0] != null && w[m][0] > w[k][0]) w[m][0] = w[k][0];
   it.words = w;
-  if (k === 0 && (it.t == null || w[0][0] < it.t)) it.t = w[0][0];    // the line can't start after its first word
+  if (k === 0 && (it.t == null || w[0][0] < it.t)) it.t = w[0][0];
 }
-
-function stamp() {
-  const L = lyrics();
-  if (cursor >= L.length) return;
-  const it = L[cursor], now = +a.currentTime.toFixed(2);
+function moveLine(it, t, withWords = true) {
+  const d = t - (it.t ?? t);
+  it.t = r2(t);
+  if (withWords && it.words) it.words = it.words.map(([x, w]) => [x == null ? null : r2(x + d), w]);
+}
+function startOf(s) {
+  if (!s) return null;
+  if (s.k < 0) return s.it.t;
+  const w = wordsOf(s.it)[s.k];
+  return w[0] ?? (filled(s.it) || seedTimes(s.it))[s.k][0];
+}
+function setStartToPlayhead() {
+  const s = sel || lineSel(); if (!s) return;
+  checkpoint();
+  if (s.k < 0) moveLine(s.it, a.currentTime); else setWord(s.it, s.k, a.currentTime);
+  changed(); toast(`${label(s)} now starts at ${tc(startOf(s))}`);
+}
+function nudge(frames) {
+  const s = sel || lineSel(); if (!s) return;
+  const d = frames * FRAME;
+  checkpoint();
+  if (s.k < 0) moveLine(s.it, (s.it.t ?? 0) + d);
+  else {
+    const w = filled(s.it) || seedTimes(s.it), k = s.k;
+    const lo = k ? w[k - 1][0] + 0.01 : 0, hi = k + 1 < w.length ? w[k + 1][0] - 0.01 : lineEnd(s.it) - 0.01;
+    setWord(s.it, k, Math.min(hi, Math.max(lo, w[k][0] + d)));
+  }
+  changed(); info(`${label(s)} ${tc(startOf(s))}`);
+}
+function splitWord(it, k, atPlayhead) {
+  const w = wordsOf(it), piece = w[k], word = bare(piece[1]);
+  const typed = prompt(`Split "${word}" into parts that light up separately. Put a | where it breaks:`, guessSplit(word));
+  if (!typed) return;
+  const parts = typed.split('|').map(x => x.trim()).filter(Boolean);
+  if (parts.length < 2) return;
+  if (parts.join('') !== word) { alert(`The parts must spell "${word}" exactly.`); return; }
+  checkpoint();
+  const f = filled(it) || seedTimes(it);
+  const t0 = f[k][0], t1 = k + 1 < f.length ? f[k + 1][0] : lineEnd(it);
+  const ph = a.currentTime, usePh = atPlayhead && parts.length === 2 && ph > t0 + 0.02 && ph < t1 - 0.02;
+  let chars = 0;
+  const pieces = parts.map((txt, i) => {
+    const t = usePh && i === 1 ? r2(ph) : r2(t0 + (t1 - t0) * chars / word.length); chars += txt.length;
+    return [t, (i === 0 ? (piece[1].startsWith(JOIN) ? JOIN : '') : JOIN) + txt];
+  });
+  it.words = f.slice(0, k).concat(pieces, f.slice(k + 1));
+  sel = { it, k: usePh ? k + 1 : k }; changed();
+}
+function joinWord(it, k) {
+  const w = wordsOf(it);
+  const at = w[k][1].startsWith(JOIN) ? k - 1 : (k + 1 < w.length && w[k + 1][1].startsWith(JOIN) ? k : -1);
+  if (at < 0) return toast('This word is not split');
+  checkpoint();
+  w[at] = [w[at][0], w[at][1] + bare(w[at + 1][1])];
+  w.splice(at + 1, 1);
+  it.words = w; sel = { it, k: at }; changed();
+}
+function clearWord(it, k) {
+  checkpoint();
+  const w = wordsOf(it); w[k][0] = null;
+  it.words = w.some(x => x[0] != null) ? w : null; changed();
+}
+function spreadLine(it) { checkpoint(); it.words = seedTimes(it); changed(); toast('Words spread evenly over the line'); }
+function clearLine(it) { checkpoint(); it.words = null; changed(); toast('Word times cleared: the panel will estimate them'); }
+function addBreak(t) {
+  checkpoint();
+  const it = { text: '', t: r2(t), section: null, id: items.length + 0.5 };
+  items.push(it); sel = { it, k: -1 }; changed(); toast(`Break at ${tc(t)}: lyrics leave the screen here`);
+}
+function removeItem(it) { checkpoint(); items = items.filter(x => x !== it); sel = null; changed(); }
+function stamp() {                  // M: mark the outlined line (or its next word) at the playhead
+  const L = lyrics(); if (cursor >= L.length) return toast('All lines are stamped');
+  const it = L[cursor], now = a.currentTime;
+  checkpoint();
   if (wordMode) {
-    setWord(it, wcursor, now);
-    wcursor++;
+    setWord(it, wcursor, now); wcursor++;
     if (wcursor >= wordsOf(it).length) { wcursor = 0; cursor++; }
-    render(); scrollToCursor(); showSel();
-    return;
-  }
-  undo.push({ kind: 'stamp', it, old: it.t, oldWords: it.words, cursor });
-  // word times (karaoke) move along with the line; without an old time they can't be trusted
-  it.words = (it.words && it.t != null) ? it.words.map(([t, w]) => [r2(t + now - it.t), w]) : null;
-  it.t = now;
-  cursor++;
-  render(); scrollToCursor();
-}
-
-function nudge(d) {
-  if (sel) {
-    const w = wordsOf(sel.it), t = w[sel.k][0] ?? (filled(sel.it) || [])[sel.k]?.[0] ?? sel.it.t;
-    setWord(sel.it, sel.k, t + d);
-    a.currentTime = Math.max(0, wordsOf(sel.it)[sel.k][0] - 0.6);
   } else {
-    const it = lyrics()[cursor]; if (!it || it.t == null) return;
-    undo.push({ kind: 'words', it, old: it.words, oldT: it.t });
-    it.t = r2(it.t + d);
-    if (it.words) it.words = it.words.map(([t, w]) => [r2(t + d), w]);
+    it.words = (it.words && it.t != null) ? it.words.map(([t, w]) => [t == null ? null : r2(t + now - it.t), w]) : null;
+    it.t = r2(now); cursor++;
   }
-  render(); showSel();
+  changed(); scrollToCursor();
+}
+function snapToOnset(it, k) {       // nearest rise in the vocals (or song) loudness within 0.35 s
+  const arr = PEAKS.voc || PEAKS.song; if (!arr) return toast('No waveform to snap to');
+  const t0 = startOf({ it, k }), i0 = Math.round(t0 * RATE), win = Math.round(0.35 * RATE);
+  let best = i0, score = -1e9;
+  for (let i = Math.max(3, i0 - win); i < Math.min(arr.length - 3, i0 + win); i++) {
+    const rise = (arr[i] + arr[i + 1] + arr[i + 2]) - (arr[i - 1] + arr[i - 2] + arr[i - 3]);
+    const s = rise - Math.abs(i - i0) * 0.6;
+    if (s > score) { score = s; best = i; }
+  }
+  checkpoint();
+  if (k < 0) moveLine(it, best / RATE); else setWord(it, k, best / RATE);
+  changed(); toast(`Snapped to the onset at ${tc(best / RATE)}`);
+}
+function playAround(s) {
+  s = s || sel || lineSel(); if (!s) return;
+  const t = startOf(s); if (t == null) return;
+  const end = s.k < 0 ? lineEnd(s.it) : ((filled(s.it) || [])[s.k + 1]?.[0] ?? lineEnd(s.it));
+  a.currentTime = Math.max(0, t - 0.5); a.play(); stopAt = end + 0.3;
+}
+let stopAt = null;
+a.addEventListener('timeupdate', () => { if (stopAt != null && a.currentTime >= stopAt) { a.pause(); stopAt = null; } });
+
+const lineSel = () => { const it = lyrics()[cursor]; return it ? { it, k: -1 } : null; };
+const label = s => s.k < 0 ? (s.it.text ? `"${s.it.text.slice(0, 30)}"` : 'Break') : `"${bare(wordsOf(s.it)[s.k][1])}"`;
+function select(s, seek = false) {
+  sel = s;
+  if (s && s.it.text) { cursor = lyrics().indexOf(s.it); wcursor = Math.max(0, s.k); }
+  if (seek && s) { const t = startOf(s); if (t != null) { a.currentTime = Math.max(0, t - (s.k < 0 ? 1 : 0.4)); viewAt(a.currentTime); } }
+  render();
 }
 
-function addBreak() {
-  const it = { text: '', t: +a.currentTime.toFixed(2), section: null, id: items.length + 0.5 };
-  items.push(it); undo.push({ kind: 'break', it }); render();
+// ------------------------------------------------------------------ transport (Resolve's J/K/L)
+function play() { stopAt = null; a.playbackRate = +document.getElementById('speed').value; a.play(); }
+function pause() { a.pause(); stopAt = null; }
+function shuttle(dir) {
+  if (dir > 0) { if (a.paused) play(); else a.playbackRate = Math.min(2, a.playbackRate + 0.5); }
+  else { a.currentTime = Math.max(0, a.currentTime - 2); }
+}
+function seekBy(d) { a.currentTime = Math.min(duration(), Math.max(0, a.currentTime + d)); }
+function jumpLine(dir) {
+  const L = lyrics().filter(x => x.t != null).sort((x, y) => x.t - y.t), now = a.currentTime;
+  const it = dir > 0 ? L.find(x => x.t > now + 0.05) : L.filter(x => x.t < now - 0.05).pop();
+  if (!it) return;
+  a.currentTime = it.t; sel = { it, k: -1 }; cursor = lyrics().indexOf(it); viewAt(it.t); render(); scrollToCursor();
 }
 
-function doUndo() {
-  const u = undo.pop(); if (!u) return;
-  if (u.kind === 'stamp') { u.it.t = u.old; u.it.words = u.oldWords; cursor = u.cursor; }
-  else if (u.kind === 'words') { u.it.words = u.old; u.it.t = u.oldT; if (wordMode && wcursor > 0) wcursor--; }
-  else items = items.filter(x => x !== u.it);
-  render(); scrollToCursor(); showSel();
-}
-
+// ------------------------------------------------------------------ saving
 function toLrc() {
   const out = ['[ti:' + DATA.title + ']', '[ar:' + DATA.artist + ']', ''];
   for (const it of sorted()) {
@@ -329,238 +339,497 @@ function toLrc() {
   }
   return out.join('\n') + '\n';
 }
+async function save() {
+  const missing = lyrics().filter(x => x.t == null).length;
+  if (missing && !confirm(missing + ' line(s) have no time yet and will be left out. Save anyway?')) return;
+  const text = toLrc();
+  if (window.showSaveFilePicker) {
+    try {
+      if (!fileHandle) fileHandle = await showSaveFilePicker({ suggestedName: 'lyrics.lrc',
+        types: [{ description: 'Lyrics', accept: { 'text/plain': ['.lrc'] } }] });
+      const wr = await fileHandle.createWritable(); await wr.write(text); await wr.close();
+      dirty = false; clearDraft();
+      return toast(fileHandle.name === 'lyrics.lrc'
+        ? 'Saved. In Resolve, click Refresh in the LyricVid panel, then Re-time lyrics.'
+        : `Saved as ${fileHandle.name}. Load it with "Load saved timing..." in the panel.`);
+    } catch (e) { if (e.name === 'AbortError') return; fileHandle = null; }
+  }
+  const url = URL.createObjectURL(new Blob([text], { type: 'text/plain' }));
+  Object.assign(document.createElement('a'), { href: url, download: 'lyrics.lrc' }).click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  dirty = false; clearDraft();
+  toast('Downloaded lyrics.lrc. In the panel, click "Load saved timing..." and pick it.');
+}
+// unsaved edits survive a reload (per song, and only for the timing this page was made from)
+const DRAFT_KEY = 'lyricvid-draft:' + DATA.audio + ':' + DATA.title;
+const BASE = JSON.stringify(DATA.lines);
+let draftTimer = null;
+function saveDraft() {
+  clearTimeout(draftTimer);
+  draftTimer = setTimeout(() => { try { localStorage.setItem(DRAFT_KEY, JSON.stringify({ base: BASE, items })); } catch (e) {} }, 400);
+}
+function clearDraft() { try { localStorage.removeItem(DRAFT_KEY); } catch (e) {} }
+function offerDraft() {
+  let d = null;
+  try { d = JSON.parse(localStorage.getItem(DRAFT_KEY) || 'null'); } catch (e) {}
+  if (!d || d.base !== BASE || JSON.stringify(d.items) === JSON.stringify(items)) return;
+  document.getElementById('bannertext').textContent = 'You have unsaved timing edits from last time.';
+  document.getElementById('banner').classList.add('show');
+  document.getElementById('restore').onclick = () => {
+    checkpoint(); items = d.items; dirty = true; render(); document.getElementById('banner').classList.remove('show');
+  };
+  document.getElementById('discard').onclick = () => { clearDraft(); document.getElementById('banner').classList.remove('show'); };
+}
+window.addEventListener('beforeunload', e => { if (dirty) { e.preventDefault(); e.returnValue = ''; } });
 
+// ------------------------------------------------------------------ lyric list
+let spans = new Map();
+function render() {
+  const box = document.getElementById('list');
+  const keep = box.scrollTop;
+  box.innerHTML = ''; spans = new Map();
+  const cur = lyrics()[cursor], now = a.currentTime;
+  let playing = null;
+  for (const it of sorted()) if (it.t != null && it.t <= now) playing = it;
+  for (const it of sorted()) {
+    if (it.section) { const s = document.createElement('div'); s.className = 'sec'; s.textContent = it.section; box.appendChild(s); }
+    const row = document.createElement('div');
+    row.className = 'row' + (it.t != null ? ' timed' : '') + (it === cur ? ' cursor' : '') + (it === playing ? ' playing' : '')
+      + (sel && sel.it === it && sel.k < 0 ? ' selline' : '') + (it.text ? '' : ' brk');
+    row.innerHTML = '<span class="t"></span><span class="x"></span>';
+    row.querySelector('.t').textContent = tc(it.t);
+    const x = row.querySelector('.x');
+    if (!it.text) x.textContent = '— break: lyrics leave the screen —';
+    else {
+      const list = [];
+      wordsOf(it).forEach(([t, word], k) => {
+        const s = document.createElement('span');
+        s.className = 'w' + (t != null ? ' timed' : '') + (sel && sel.it === it && sel.k === k ? ' sel' : '')
+          + (wordMode && it === cur && k === wcursor ? ' next' : '') + (word.startsWith(JOIN) ? ' cont' : '');
+        if (k && !word.startsWith(JOIN)) x.appendChild(document.createTextNode(' '));
+        s.textContent = bare(word); s.title = t != null ? tc(t) : 'no time yet';
+        s.onclick = e => { e.stopPropagation(); select({ it, k }, true); };
+        s.oncontextmenu = e => { e.preventDefault(); e.stopPropagation(); select({ it, k }); openMenu(e, { it, k }); };
+        x.appendChild(s); list.push(s);
+      });
+      if (!it.words) { const n = document.createElement('span'); n.className = 'est'; n.textContent = 'word times estimated'; x.appendChild(n); }
+      spans.set(it, list);
+    }
+    row.onclick = () => select({ it, k: -1 }, true);
+    row.oncontextmenu = e => { e.preventDefault(); select({ it, k: -1 }); openMenu(e, { it, k: -1 }); };
+    if (it === cur) row.dataset.cur = '1';
+    box.appendChild(row);
+  }
+  box.scrollTop = keep;
+  highlight();
+  document.getElementById('mode').textContent = 'Stamp: ' + (wordMode ? 'words' : 'lines') + ' (W)';
+  document.getElementById('mode').classList.toggle('on', wordMode);
+}
+function highlight() {
+  const now = a.currentTime;
+  for (const [it, list] of spans) {
+    const w = filled(it), inLine = it.t != null && now >= it.t && now < lineEnd(it);
+    list.forEach((s, k) => s.classList.toggle('sung', !!(inLine && w && w[k][0] <= now)));
+  }
+}
 function scrollToCursor() {
-  const el = document.querySelector('li[data-cur]');
+  const el = document.querySelector('.row[data-cur]');
   if (el) el.scrollIntoView({ block: 'center', behavior: 'smooth' });
 }
 
-function setMode(on) {
-  wordMode = on; wcursor = 0;
-  const b = document.getElementById('mode');
-  b.textContent = 'Stamping: ' + (on ? 'words' : 'lines') + ' (W)'; b.classList.toggle('on', on);
-  render(); showSel();
-}
-
-document.getElementById('dl').onclick = () => {
-  const missing = lyrics().filter(x => x.t == null).length;
-  if (missing && !confirm(missing + ' line(s) have no time yet and will be left out. Save anyway?')) return;
-  const url = URL.createObjectURL(new Blob([toLrc()], { type: 'text/plain' }));
-  const link = Object.assign(document.createElement('a'), { href: url, download: 'lyrics.lrc' });
-  link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
-};
-document.getElementById('play').onclick = () => a.paused ? a.play() : a.pause();
-document.getElementById('mode').onclick = () => setMode(!wordMode);
-document.getElementById('speed').onchange = e => a.playbackRate = +e.target.value;
-document.querySelectorAll('[data-n]').forEach(b => b.onclick = () => {
-  const n = +b.dataset.n;
-  items.forEach(it => {
-    if (it.t != null) it.t = r2(it.t + n);
-    if (it.words) it.words = it.words.map(([t, w]) => [t == null ? null : r2(t + n), w]);
-  });
-  render();
-});
-
-window.addEventListener('keydown', e => {
-  if (e.target.tagName === 'SELECT') return;
-  const k = e.key;
-  if (k === ' ') { e.preventDefault(); stamp(); }
-  else if (k === 'Backspace') { e.preventDefault(); doUndo(); }
-  else if (k === 'b' || k === 'B') addBreak();
-  else if (k === 'p' || k === 'P') a.paused ? a.play() : a.pause();
-  else if (k === 'w' || k === 'W') setMode(!wordMode);
-  else if (k === 'l' || k === 'L') { const it = lyrics()[cursor]; if (it && it.t != null) { a.currentTime = Math.max(0, it.t - 0.5); a.play(); } }
-  else if (k === '[' || k === '{') { e.preventDefault(); nudge(e.shiftKey ? -0.25 : -0.05); }
-  else if (k === ']' || k === '}') { e.preventDefault(); nudge(e.shiftKey ? 0.25 : 0.05); }
-  else if (k === 'Enter' && sel) { e.preventDefault(); setWord(sel.it, sel.k, a.currentTime); render(); showSel(); }
-  else if (k === 'Escape') { sel = null; render(); showSel(); }
-  else if ((k === 's' || k === 'S') && sel) { e.preventDefault(); splitWord(sel.it, sel.k); }
-  else if ((k === 'j' || k === 'J') && sel) { e.preventDefault(); joinWord(sel.it, sel.k); }
-  else if (k === 'ArrowLeft') { e.preventDefault(); a.currentTime = Math.max(0, a.currentTime - 3); }
-  else if (k === 'ArrowRight') { e.preventDefault(); a.currentTime += 3; }
-});
-
-// ------------------------------------------------------------------ waveform timeline
+// ------------------------------------------------------------------ timeline (laid out like Resolve's)
 const cv = document.getElementById('wave'), cx = cv.getContext('2d');
 const P = DATA.peaks || {};
 const decode = b64 => b64 ? Uint8Array.from(atob(b64), c => c.charCodeAt(0)) : null;
-const peakSong = decode(P.song), peakVoc = decode(P.vocals), RATE = P.rate || 100;
-let view = { start: 0, dur: 8 }, follow = true, drag = null, hits = [], hover = null;
+const PEAKS = { song: decode(P.song), voc: decode(P.vocals) }, RATE = P.rate || 100;
+const HEAD = 92, RULER = 24;
+let view = { start: 0, dur: 10 }, follow = true, snapOn = true, drag = null, hits = [], snapLine = null, hoverHit = null;
 const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+const X = t => HEAD + (t - view.start) * (cv.clientWidth - HEAD) / view.dur;
+const T = x => view.start + (x - HEAD) * view.dur / (cv.clientWidth - HEAD);
 
-function lanes(h) {
-  const top = 16, wave = h - top - 58;
-  return peakVoc ? { tick: 0, song: [top, wave * 0.4], voc: [top + wave * 0.4, wave * 0.6], line: top + wave + 4, word: top + wave + 30 }
-                 : { tick: 0, song: [top, wave], voc: null, line: top + wave + 4, word: top + wave + 30 };
+function lanes(H) {
+  const y = RULER + 2, rest = H - y - 2, lyr = 26, wrd = 30;
+  const audio = Math.min(PEAKS.voc ? 190 : 110, Math.max(20, rest - lyr - wrd - 6));
+  const L = { lyr: [y, lyr], wrd: [y + lyr + 2, wrd] };
+  const ay = y + lyr + wrd + 6;
+  if (PEAKS.voc) { L.song = [ay, audio * 0.45]; L.voc = [ay + audio * 0.45 + 2, audio * 0.55 - 2]; }
+  else L.song = [ay, audio];
+  return L;
 }
-
-function drawPeaks(arr, y, h, color, X, W) {
+function drawPeaks(arr, y, h, color) {
   if (!arr) return;
+  const W = cv.clientWidth - HEAD, pps = W / view.dur, mid = y + h / 2;
   cx.fillStyle = color;
-  const pps = W / view.dur, mid = y + h / 2;
   for (let px = 0; px < W; px++) {
     const i0 = Math.floor((view.start + px / pps) * RATE), i1 = Math.max(i0 + 1, Math.floor((view.start + (px + 1) / pps) * RATE));
     let m = 0;
     for (let i = Math.max(0, i0); i < Math.min(arr.length, i1); i++) if (arr[i] > m) m = arr[i];
-    const bh = Math.max(1, m / 255 * (h - 2));
-    cx.fillRect(X + px, mid - bh / 2, 1, bh);
+    const bh = Math.max(1, m / 255 * (h - 4));
+    cx.fillRect(HEAD + px, mid - bh / 2, 1, bh);
   }
 }
-
+function clip(x0, x1, y, h, fill, text, selected, dashed) {
+  const w = Math.max(1, x1 - x0 - 1);
+  cx.fillStyle = fill; cx.fillRect(x0, y, w, h);
+  cx.fillStyle = 'rgba(255,255,255,.18)';
+  if (dashed) for (let yy = y; yy < y + h; yy += 4) cx.fillRect(x0, yy, 1, 2); else cx.fillRect(x0, y, 1, h);
+  if (text && w > 14) {
+    cx.save(); cx.beginPath(); cx.rect(x0, y, w - 2, h); cx.clip();
+    cx.fillStyle = '#f2f2f4'; cx.font = '12px system-ui, sans-serif'; cx.textBaseline = 'middle';
+    cx.fillText(text, x0 + 5, y + h / 2); cx.restore();
+  }
+  if (selected) { cx.strokeStyle = css('--sel'); cx.lineWidth = 2; cx.strokeRect(x0 + 1, y + 1, w - 2, h - 2); }
+}
 function draw() {
   const dpr = window.devicePixelRatio || 1, W = cv.clientWidth, H = cv.clientHeight;
   if (cv.width !== Math.round(W * dpr) || cv.height !== Math.round(H * dpr)) { cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr); }
   cx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  const now = a.currentTime;
-  if (follow && !a.paused && !drag) view.start = Math.max(0, now - view.dur * 0.3);
-  const pps = W / view.dur, X = t => (t - view.start) * pps, L = lanes(H);
-  cx.fillStyle = css('--bg'); cx.fillRect(0, 0, W, H);
-  // seconds grid
-  cx.font = '11px ui-monospace, monospace'; cx.textBaseline = 'top';
-  const step = view.dur > 30 ? 5 : view.dur > 12 ? 2 : view.dur > 4 ? 1 : 0.5;
-  for (let t = Math.ceil(view.start / step) * step; t < view.start + view.dur; t += step) {
-    cx.fillStyle = '#2a2c34'; cx.fillRect(X(t), 14, 1, H);
-    cx.fillStyle = css('--dim'); cx.fillText(fmt(t).replace(/^00:/, ''), X(t) + 3, 1);
+  const now = a.currentTime, L = lanes(H);
+  if (follow && !a.paused && !drag) {
+    if (now > view.start + view.dur * 0.75 || now < view.start) view.start = Math.max(0, now - view.dur * 0.25);
   }
-  drawPeaks(peakSong, L.song[0], L.song[1], peakVoc ? '#4a4d59' : '#7d8090', 0, W);
-  if (peakVoc) drawPeaks(peakVoc, L.voc[0], L.voc[1], '#6fb3d9', 0, W);
-  cx.fillStyle = css('--dim');
-  cx.fillText(peakVoc ? 'song' : (peakSong ? 'song' : 'no waveform (needs ffmpeg + numpy)'), 4, L.song[0] + 2);
-  if (peakVoc) cx.fillText('vocals', 4, L.voc[0] + 2);
-  // line and word blocks
+  cx.fillStyle = css('--bg'); cx.fillRect(0, 0, W, H);
+  // lane backgrounds
+  const lanesList = [['V2  Lyrics', L.lyr], ['V1  Words', L.wrd], ['A1  Song', L.song]].concat(L.voc ? [['A2  Vocals', L.voc]] : []);
+  for (const [, [y, h]] of lanesList) { cx.fillStyle = '#1c1d22'; cx.fillRect(HEAD, y, W - HEAD, h); }
+  // ruler: timecode like Resolve's
+  cx.fillStyle = '#25272e'; cx.fillRect(HEAD, 0, W - HEAD, RULER);
+  const steps = [FRAME, 0.1, 0.25, 0.5, 1, 2, 5, 10, 15, 30, 60], pxPerSec = (W - HEAD) / view.dur;
+  const major = steps.find(s => s * pxPerSec >= 90) || 60, minor = steps.filter(s => s < major).reverse().find(s => s * pxPerSec >= 9) || major;
+  cx.font = '11px ui-monospace, monospace'; cx.textBaseline = 'top';
+  for (let t = Math.ceil(view.start / minor) * minor; t < view.start + view.dur; t += minor) {
+    const x = X(t), isMajor = Math.abs(t / major - Math.round(t / major)) < 1e-6;
+    cx.fillStyle = isMajor ? '#8a8d99' : '#4a4d58'; cx.fillRect(x, isMajor ? 8 : 16, 1, RULER - (isMajor ? 8 : 16));
+    if (isMajor) { cx.fillStyle = css('--dim'); cx.fillText(tc(t), x + 3, 2); cx.fillStyle = '#26282f'; cx.fillRect(x, RULER, 1, H); }
+  }
+  // audio
+  if (PEAKS.song) { cx.fillStyle = css('--clip-audio'); cx.fillRect(HEAD, L.song[0], W - HEAD, L.song[1]); drawPeaks(PEAKS.song, L.song[0], L.song[1], css('--wave-song')); }
+  if (PEAKS.voc) { cx.fillStyle = '#244a5a'; cx.fillRect(HEAD, L.voc[0], W - HEAD, L.voc[1]); drawPeaks(PEAKS.voc, L.voc[0], L.voc[1], css('--wave-voc')); }
+  // lyric and word clips
   hits = [];
   const cur = lyrics()[cursor];
-  for (const it of lyrics()) {
+  for (const it of sorted()) {
     if (it.t == null) continue;
-    const t0 = it.t, t1 = lineEnd(it);
+    const t0 = it.t, t1 = it.text ? lineEnd(it) : it.t + 0.6;
     if (t1 < view.start || t0 > view.start + view.dur) continue;
-    const x0 = X(t0), x1 = X(t1);
-    cx.fillStyle = it === cur ? '#4a2a2d' : '#2d3038'; cx.fillRect(x0, L.line, x1 - x0 - 1, 22);
-    cx.fillStyle = it === cur ? css('--accent') : '#5a5d68'; cx.fillRect(x0, L.line, 2, 22);
-    cx.save(); cx.beginPath(); cx.rect(x0, L.line, x1 - x0 - 2, 22); cx.clip();
-    cx.fillStyle = css('--text'); cx.font = '12px system-ui, sans-serif'; cx.textBaseline = 'middle';
-    cx.fillText(it.text, x0 + 5, L.line + 11); cx.restore();
-    hits.push({ kind: 'line', it, x0, x1, y0: L.line, y1: L.line + 22 });
-    const w = filled(it); if (!w) continue;
-    const own = wordsOf(it);
+    const isSel = sel && sel.it === it && sel.k < 0;
+    if (!it.text) {
+      clip(X(t0), X(t1), L.lyr[0], L.lyr[1], '#4a4d58', 'break', isSel);
+      hits.push({ kind: 'line', it, x0: X(t0), x1: X(t1), y0: L.lyr[0], y1: L.lyr[0] + L.lyr[1] });
+      continue;
+    }
+    clip(X(t0), X(t1), L.lyr[0], L.lyr[1], it === cur ? css('--clip-line-cur') : css('--clip-line'), it.text, isSel);
+    hits.push({ kind: 'line', it, x0: X(t0), x1: X(t1), y0: L.lyr[0], y1: L.lyr[0] + L.lyr[1] });
+    const w = filled(it) || seedTimes(it), own = wordsOf(it);
     w.forEach(([t, word], k) => {
-      const e = k + 1 < w.length ? w[k + 1][0] : t1, a0 = X(t), a1 = X(e);
-      const isSel = sel && sel.it === it && sel.k === k, sung = now >= t && now < e;
-      cx.fillStyle = isSel ? css('--sung') : sung ? '#6b5a24' : own[k][0] != null ? '#33445a' : '#2b2f38';
-      cx.fillRect(a0, L.word, Math.max(1, a1 - a0 - 1), 24);
-      cx.fillStyle = isSel ? '#111' : '#9fc4ea';
-      if (word.startsWith(JOIN)) for (let yy = L.word; yy < L.word + 24; yy += 4) cx.fillRect(a0, yy, 2, 2);
-      else cx.fillRect(a0, L.word, 2, 24);
-      cx.save(); cx.beginPath(); cx.rect(a0, L.word, a1 - a0 - 2, 24); cx.clip();
-      cx.fillStyle = isSel ? '#111' : css('--text'); cx.font = '12px system-ui, sans-serif'; cx.textBaseline = 'middle';
-      cx.fillText(bare(word), a0 + 5, L.word + 12); cx.restore();
-      hits.push({ kind: 'word', it, k, x0: a0, x1: a1, y0: L.word, y1: L.word + 24 });
+      const e = k + 1 < w.length ? w[k + 1][0] : t1, sung = now >= t && now < e;
+      const fill = sung ? '#8a6d1c' : own[k][0] != null && it.words ? css('--clip-word') : css('--clip-word-est');
+      clip(X(t), X(e), L.wrd[0], L.wrd[1], fill, bare(word), sel && sel.it === it && sel.k === k, word.startsWith(JOIN));
+      hits.push({ kind: 'word', it, k, x0: X(t), x1: X(e), y0: L.wrd[0], y1: L.wrd[0] + L.wrd[1] });
     });
   }
-  // playhead
-  cx.fillStyle = css('--accent'); cx.fillRect(X(now) - 1, 14, 2, H);
-  document.getElementById('tlinfo').textContent =
-    drag && drag.label ? drag.label : sel ? `${wordsOf(sel.it)[sel.k][1]} ${fmt((filled(sel.it) || [])[sel.k]?.[0])}` : fmt(now);
+  // track headers
+  cx.fillStyle = '#25272e'; cx.fillRect(0, 0, HEAD, H);
+  cx.fillStyle = '#000'; cx.fillRect(HEAD - 1, 0, 1, H);
+  cx.font = '11.5px system-ui, sans-serif'; cx.textBaseline = 'middle';
+  for (const [name, [y, h]] of lanesList) { cx.fillStyle = css('--dim'); cx.fillText(name, 8, y + Math.min(h, 26) / 2); }
+  cx.fillStyle = css('--dim'); cx.fillText(snapOn ? 'snap on' : 'snap off', 8, RULER / 2);
+  // snap guide and playhead
+  if (snapLine != null) { cx.fillStyle = css('--sung'); cx.fillRect(X(snapLine), RULER, 1, H); }
+  const px = X(now);
+  if (px >= HEAD) {
+    cx.fillStyle = css('--play'); cx.fillRect(px - 0.5, 0, 1.5, H);
+    cx.beginPath(); cx.moveTo(px - 6, 0); cx.lineTo(px + 6, 0); cx.lineTo(px, 9); cx.fill();
+  }
+  document.getElementById('tc').textContent = tc(now);
 }
-
 function hitAt(x, y) {
   for (let i = hits.length - 1; i >= 0; i--) { const h = hits[i]; if (x >= h.x0 && x <= h.x1 && y >= h.y0 && y <= h.y1) return h; }
   return null;
 }
+function snapTime(t, exclude) {      // to the playhead, word starts and vocal onsets within 8 px
+  snapLine = null;
+  if (!snapOn) return t;
+  const tol = 8 * view.dur / (cv.clientWidth - HEAD);
+  const cands = [a.currentTime];
+  for (const it of lyrics()) { if (it.t != null && it !== exclude) cands.push(it.t);
+    const w = it.text && filled(it); if (w) w.forEach(([x], k) => { if (!(exclude && exclude.it === it && exclude.k === k)) cands.push(x); }); }
+  let best = null;
+  for (const c of cands) if (Math.abs(c - t) < tol && (best == null || Math.abs(c - t) < Math.abs(best - t))) best = c;
+  if (best != null) { snapLine = best; return best; }
+  return t;
+}
+const pos = e => { const r = cv.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
 
 cv.addEventListener('pointerdown', e => {
-  const r = cv.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top, h = hitAt(x, y);
+  if (e.button !== 0) return;
+  closeMenu();
+  const [x, y] = pos(e);
   try { cv.setPointerCapture(e.pointerId); } catch (err) { /* synthetic pointer */ }
-  drag = { x, start: view.start, moved: false, h };
+  if (x < HEAD) return;
+  if (y < RULER) { drag = { kind: 'scrub' }; a.currentTime = Math.max(0, T(x)); return; }
+  const h = hitAt(x, y);
+  drag = { x, start: view.start, moved: false, h, kind: h ? h.kind : 'pan' };
   if (h && h.kind === 'word') {
     let k = h.k;
-    if (x > h.x1 - 6 && k + 1 < wordsOf(h.it).length) k++;      // right edge: the next word's start
-    drag.k = k; drag.orig = filled(h.it); drag.undo = { kind: 'words', it: h.it, old: h.it.words, oldT: h.it.t };
-    sel = { it: h.it, k }; cursor = lyrics().indexOf(h.it); render(); showSel();
+    if (x > h.x1 - 6 && k + 1 < wordsOf(h.it).length) k++;            // right edge: the next word's start
+    drag.k = k; drag.orig = filled(h.it) || seedTimes(h.it);
+    select({ it: h.it, k });
   } else if (h && h.kind === 'line') {
-    drag.orig = { t: h.it.t, words: h.it.words }; drag.undo = { kind: 'words', it: h.it, old: h.it.words, oldT: h.it.t };
-    drag.edge = x < h.x0 + 6;                                      // left edge: only the line start
-    cursor = lyrics().indexOf(h.it); sel = null; render(); showSel();
+    drag.orig = { t: h.it.t, words: h.it.words }; drag.edge = x < h.x0 + 6 && !!h.it.text;   // left edge: only the line
+    select({ it: h.it, k: -1 });
   }
 });
-
 cv.addEventListener('pointermove', e => {
-  const r = cv.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
+  const [x, y] = pos(e);
   if (!drag) {
-    const h = hitAt(x, y);
-    cv.style.cursor = !h ? 'crosshair' : (h.kind === 'word' && x > h.x1 - 6) || x < h.x0 + 6 ? 'ew-resize' : 'grab';
+    const h = x > HEAD && y > RULER ? hitAt(x, y) : null;
+    cv.style.cursor = y < RULER && x > HEAD ? 'col-resize' : !h ? 'default' :
+      (h.kind === 'word' && x > h.x1 - 6) || x < h.x0 + 6 ? 'ew-resize' : 'grab';
+    hoverHit = h;
+    info(h ? (h.kind === 'word' ? `${bare(wordsOf(h.it)[h.k][1])}  ${tc((filled(h.it) || seedTimes(h.it))[h.k][0])}` : `${h.it.text || 'break'}  ${tc(h.it.t)}`) : '');
     return;
   }
-  const dx = x - drag.x, dt = dx * view.dur / cv.clientWidth;
-  if (Math.abs(dx) > 3) drag.moved = true;
+  if (drag.kind === 'scrub') { a.currentTime = Math.min(duration(), Math.max(0, T(x))); return; }
+  const dx = x - drag.x, dt = dx * view.dur / (cv.clientWidth - HEAD);
+  if (Math.abs(dx) > 3 && !drag.moved) { drag.moved = true; if (drag.h) checkpoint(); }
   if (!drag.moved) return;
   const h = drag.h;
   if (h && h.kind === 'word') {
-    if (drag.undo) { undo.push(drag.undo); drag.undo = null; }
     const w = drag.orig.map(v => [v[0], v[1]]), k = drag.k;
     const lo = k ? w[k - 1][0] + 0.02 : 0, hi = k + 1 < w.length ? w[k + 1][0] - 0.02 : lineEnd(h.it) - 0.02;
-    w[k][0] = r2(Math.min(hi, Math.max(lo, drag.orig[k][0] + dt)));
+    w[k][0] = r2(Math.min(hi, Math.max(lo, snapTime(drag.orig[k][0] + dt, { it: h.it, k }))));
     h.it.words = w;
     if (k === 0 && w[0][0] < h.it.t) h.it.t = w[0][0];
-    drag.label = `${w[k][1]} ${fmt(w[k][0])}`;
+    info(`${bare(w[k][1])}  ${tc(w[k][0])}`);
   } else if (h && h.kind === 'line') {
-    if (drag.undo) { undo.push(drag.undo); drag.undo = null; }
-    const o = drag.orig;
-    h.it.t = r2(o.t + dt);
-    if (!drag.edge && o.words) h.it.words = o.words.map(([t, w]) => [t == null ? null : r2(t + dt), w]);
-    drag.label = `line ${fmt(h.it.t)}`;
+    const o = drag.orig, t = r2(snapTime(o.t + dt, h.it)), d = t - o.t;
+    h.it.t = t;
+    if (!drag.edge && o.words) h.it.words = o.words.map(([x2, w2]) => [x2 == null ? null : r2(x2 + d), w2]);
+    info(`${h.it.text ? 'line' : 'break'}  ${tc(h.it.t)}`);
   } else {
     follow = false; document.getElementById('follow').classList.remove('on');
     view.start = Math.max(0, drag.start - dt);
   }
 });
-
 cv.addEventListener('pointerup', e => {
   if (!drag) return;
-  const r = cv.getBoundingClientRect(), x = e.clientX - r.left;
-  if (!drag.moved && !(drag.h && drag.h.kind !== 'line')) a.currentTime = Math.max(0, view.start + x * view.dur / cv.clientWidth);
-  else if (!drag.moved && drag.h && drag.h.kind === 'word') {
-    const t = (filled(drag.h.it) || [])[drag.k]?.[0]; if (t != null) a.currentTime = Math.max(0, t - 0.3);
-  }
-  const changed = drag.moved && drag.h;
-  drag = null;
-  if (changed) { render(); showSel(); }
+  const [x] = pos(e);
+  if (drag.kind === 'pan' && !drag.moved) { sel = null; a.currentTime = Math.max(0, T(x)); render(); }
+  else if (drag.h && drag.moved) { snapLine = null; changed(); }
+  drag = null; snapLine = null;
 });
-
 cv.addEventListener('dblclick', e => {
-  const r = cv.getBoundingClientRect(), h = hitAt(e.clientX - r.left, e.clientY - r.top);
-  if (h && h.kind === 'word') splitWord(h.it, h.k);
+  const [x, y] = pos(e), h = hitAt(x, y);
+  if (h) playAround(h.kind === 'word' ? { it: h.it, k: h.k } : { it: h.it, k: -1 });
 });
-
+cv.addEventListener('contextmenu', e => {
+  e.preventDefault();
+  const [x, y] = pos(e), h = x > HEAD && y > RULER ? hitAt(x, y) : null;
+  const t = Math.max(0, T(x));
+  if (h) { const s = h.kind === 'word' ? { it: h.it, k: h.k } : { it: h.it, k: -1 }; select(s); openMenu(e, s, t); }
+  else openMenu(e, null, t);
+});
 cv.addEventListener('wheel', e => {
   e.preventDefault();
-  if (e.ctrlKey || e.metaKey) { zoom(e.deltaY > 0 ? 1.25 : 0.8, e.offsetX / cv.clientWidth); return; }
+  const [x] = pos(e);
+  if (e.ctrlKey || e.metaKey || e.altKey) { zoom(e.deltaY > 0 ? 1.25 : 0.8, Math.max(0, (x - HEAD) / (cv.clientWidth - HEAD))); return; }
   follow = false; document.getElementById('follow').classList.remove('on');
-  view.start = Math.max(0, view.start + (e.deltaX || e.deltaY) * view.dur / 1500);
+  view.start = Math.max(0, view.start + (e.deltaX || e.deltaY) * view.dur / 1200);
 }, { passive: false });
 
-function zoom(f, anchor = 0.3) {
+function zoom(f, anchor = 0.25) {
   const t = view.start + view.dur * anchor;
-  view.dur = Math.min(60, Math.max(1.5, view.dur * f));
+  view.dur = Math.min(duration() + 2, Math.max(1, view.dur * f));
   view.start = Math.max(0, t - view.dur * anchor);
 }
-function viewAt(t) { if (t != null) view.start = Math.max(0, t - view.dur * 0.3); }
+function zoomFit() { view.start = 0; view.dur = duration() + 1; }
+function zoomTo(s) {
+  s = s || sel || lineSel(); if (!s) return;
+  const it = s.it, t0 = it.t ?? 0, t1 = it.text ? lineEnd(it) : t0 + 1;
+  view.dur = Math.max(2, t1 - t0 + 1.5); view.start = Math.max(0, t0 - 0.6);
+}
+function viewAt(t) { if (t != null && (t < view.start || t > view.start + view.dur * 0.9)) view.start = Math.max(0, t - view.dur * 0.25); }
+function toggleSnap() { snapOn = !snapOn; document.getElementById('snap').classList.toggle('on', snapOn); toast('Snapping ' + (snapOn ? 'on' : 'off')); }
+function toggleMode() { wordMode = !wordMode; wcursor = 0; render(); toast(wordMode ? 'M now stamps each word of the outlined line' : 'M now stamps whole lines'); }
+
+// ------------------------------------------------------------------ right-click menu
+const menu = document.getElementById('menu');
+function closeMenu() { menu.hidden = true; }
+function openMenu(e, s, t) {
+  const at = t ?? a.currentTime;
+  const isWord = s && s.k >= 0, isLine = s && s.k < 0 && s.it.text, isBreak = s && s.k < 0 && !s.it.text;
+  const w = isWord ? wordsOf(s.it) : null;
+  const isSplit = isWord && (w[s.k][1].startsWith(JOIN) || (s.k + 1 < w.length && w[s.k + 1][1].startsWith(JOIN)));
+  const E = [];
+  if (s) E.push({ hd: isWord ? `Word ${label(s)}` : isLine ? `Line ${label(s)}` : 'Break' });
+  if (s) E.push(['Play this', '/', () => playAround(s)]);
+  E.push([`Move playhead here (${tc(at)})`, 'Click', () => { a.currentTime = at; }]);
+  E.push(['Play from here', 'Space', () => { a.currentTime = at; play(); }]);
+  if (s) {
+    E.push('sep');
+    E.push([isWord ? 'Start word at playhead' : isLine ? 'Start line at playhead (words move along)' : 'Move break to playhead', 'Enter', () => setStartToPlayhead()]);
+    if (isLine) E.push(['Move only the line start to playhead', '', () => { checkpoint(); moveLine(s.it, a.currentTime, false); changed(); }]);
+    E.push(['Nudge 1 frame earlier', ',', () => nudge(-1)], ['Nudge 1 frame later', '.', () => nudge(1)],
+           ['Nudge 5 frames earlier', 'Shift+,', () => nudge(-5)], ['Nudge 5 frames later', 'Shift+.', () => nudge(5)]);
+    if (!isBreak) E.push(['Snap to the nearest vocal onset', 'O', () => snapToOnset(s.it, s.k)]);
+  }
+  if (isWord) {
+    E.push('sep');
+    E.push(['Split into parts (syllables)...', 'Ctrl+B', () => splitWord(s.it, s.k, true)]);
+    E.push(['Join parts', 'Ctrl+J', () => joinWord(s.it, s.k), !isSplit]);
+    E.push(['Clear this word\'s time', 'Delete', () => clearWord(s.it, s.k), w[s.k][0] == null]);
+  }
+  if (isLine || isWord) {
+    E.push('sep');
+    E.push(['Spread this line\'s words evenly', '', () => spreadLine(s.it)]);
+    E.push(['Clear this line\'s word times', '', () => clearLine(s.it), !s.it.words]);
+    E.push(['Stamp from this line (M)', 'M', () => { cursor = lyrics().indexOf(s.it); wcursor = 0; render(); toast('Play, then press M on each ' + (wordMode ? 'word' : 'line')); }]);
+  }
+  if (isBreak) E.push('sep', ['Remove break', 'Delete', () => removeItem(s.it)]);
+  E.push('sep');
+  E.push(['Add a break here (lyrics leave the screen)', 'B', () => addBreak(at)]);
+  E.push([wordMode ? 'M stamps lines instead of words' : 'M stamps words instead of lines', 'W', toggleMode]);
+  E.push('sep');
+  if (s) E.push(['Zoom to this line', 'Z', () => zoomTo(s)]);
+  E.push(['Zoom to fit the song', 'Shift+Z', zoomFit], ['Zoom in', 'Ctrl+=', () => zoom(0.8)], ['Zoom out', 'Ctrl+-', () => zoom(1.25)]);
+  E.push([snapOn ? 'Turn snapping off' : 'Turn snapping on', 'N', toggleSnap]);
+  E.push('sep');
+  E.push(['Undo', 'Ctrl+Z', undo, !undos.length], ['Redo', 'Ctrl+Shift+Z', redo, !redos.length]);
+  E.push(['Save lyrics.lrc', 'Ctrl+S', save]);
+  menu.innerHTML = '';
+  for (const en of E) {
+    const d = document.createElement('div');
+    if (en === 'sep') d.className = 'sep';
+    else if (en.hd) { d.className = 'hd'; d.textContent = en.hd; }
+    else {
+      d.className = 'it' + (en[3] ? ' off' : '');
+      d.innerHTML = '<span></span><kbd></kbd>';
+      d.firstChild.textContent = en[0]; d.lastChild.textContent = en[1];
+      d.onclick = () => { closeMenu(); en[2](); };
+    }
+    menu.appendChild(d);
+  }
+  menu.hidden = false;
+  const r = menu.getBoundingClientRect();
+  menu.style.left = Math.min(e.clientX, innerWidth - r.width - 6) + 'px';
+  menu.style.top = Math.min(e.clientY, innerHeight - r.height - 6) + 'px';
+}
+document.addEventListener('pointerdown', e => { if (!menu.contains(e.target)) closeMenu(); });
+window.addEventListener('blur', closeMenu);
+
+// ------------------------------------------------------------------ keyboard (Resolve-style)
+const KEYS = [
+  ['Space', 'Play / pause'], ['L', 'Play; press again to speed up (1.5x, 2x)'], ['K', 'Stop'], ['J', 'Back 2 seconds'],
+  ['← / →', 'Back / forward one frame'], ['Shift+← / →', 'Back / forward one second'], ['↑ / ↓', 'Previous / next line'],
+  ['Home / End', 'Start / end of the song'], ['/', 'Play the selected word or line'],
+  ['M', 'Mark: stamp the outlined line (or its next word, in word mode) at the playhead'], ['W', 'Switch M between lines and words'],
+  ['Enter', 'Start the selected word or line at the playhead'], [', / .', 'Nudge the selection one frame earlier / later'],
+  ['Shift+, / .', 'Nudge five frames'], ['O', 'Snap the selection to the nearest vocal onset'],
+  ['Ctrl+B', 'Split the selected word into parts (at the playhead when it is inside the word)'], ['Ctrl+J', 'Join the parts again'],
+  ['Delete', 'Clear the selected word\'s time, or remove the selected break'], ['B', 'Add a break at the playhead'],
+  ['Z / Shift+Z', 'Zoom to the line / zoom to fit the song'], ['Ctrl+= / Ctrl+-', 'Zoom in / out (also Ctrl+wheel)'],
+  ['N', 'Snapping on / off'], ['Ctrl+Z / Ctrl+Shift+Z', 'Undo / redo'], ['Ctrl+S', 'Save lyrics.lrc'], ['Esc', 'Deselect'], ['?', 'This list'],
+];
+document.getElementById('keytable').innerHTML = KEYS.map(([k, d]) => `<tr><td>${k}</td><td>${d}</td></tr>`).join('');
+const keysBox = document.getElementById('keys');
+window.addEventListener('keydown', e => {
+  if (e.target.tagName === 'SELECT' || e.target.tagName === 'INPUT') return;
+  const k = e.key, ctrl = e.ctrlKey || e.metaKey, s = sel || lineSel();
+  const done = () => e.preventDefault();
+  if (keysBox.classList.contains('show')) { if (k === 'Escape' || k === '?') { keysBox.classList.remove('show'); done(); } return; }
+  if (!menu.hidden && k === 'Escape') { closeMenu(); return done(); }
+  if (ctrl && (k === 'z' || k === 'Z')) { e.shiftKey ? redo() : undo(); return done(); }
+  if (ctrl && (k === 'y' || k === 'Y')) { redo(); return done(); }
+  if (ctrl && (k === 's' || k === 'S')) { save(); return done(); }
+  if (ctrl && (k === 'b' || k === 'B')) { if (sel && sel.k >= 0) splitWord(sel.it, sel.k, true); else toast('Select a word first'); return done(); }
+  if (ctrl && (k === 'j' || k === 'J')) { if (sel && sel.k >= 0) joinWord(sel.it, sel.k); return done(); }
+  if (ctrl && (k === '=' || k === '+')) { zoom(0.8); return done(); }
+  if (ctrl && (k === '-' || k === '_')) { zoom(1.25); return done(); }
+  if (ctrl) return;
+  switch (k) {
+    case ' ': a.paused ? play() : pause(); return done();
+    case 'l': case 'L': shuttle(1); return done();
+    case 'k': case 'K': pause(); return done();
+    case 'j': case 'J': shuttle(-1); return done();
+    case 'ArrowLeft': seekBy(e.shiftKey ? -1 : -FRAME); return done();
+    case 'ArrowRight': seekBy(e.shiftKey ? 1 : FRAME); return done();
+    case 'ArrowUp': jumpLine(-1); return done();
+    case 'ArrowDown': jumpLine(1); return done();
+    case 'Home': a.currentTime = 0; viewAt(0); return done();
+    case 'End': a.currentTime = duration() - 0.1; return done();
+    case '/': playAround(); return done();
+    case 'm': case 'M': stamp(); return done();
+    case 'w': case 'W': toggleMode(); return done();
+    case 'Enter': setStartToPlayhead(); return done();
+    case ',': case '[': nudge(-1); return done();
+    case '.': case ']': nudge(1); return done();
+    case '<': case '{': nudge(-5); return done();
+    case '>': case '}': nudge(5); return done();
+    case 'o': case 'O': if (s) snapToOnset(s.it, s.k); return done();
+    case 'Delete': case 'Backspace':
+      if (sel && sel.k >= 0) clearWord(sel.it, sel.k); else if (sel && !sel.it.text) removeItem(sel.it);
+      return done();
+    case 'b': case 'B': addBreak(a.currentTime); return done();
+    case 'z': zoomTo(); return done();
+    case 'Z': zoomFit(); return done();
+    case '=': case '+': zoom(0.8); return done();
+    case '-': case '_': zoom(1.25); return done();
+    case 'n': case 'N': toggleSnap(); return done();
+    case 'Escape': sel = null; render(); return done();
+    case '?': keysBox.classList.add('show'); return done();
+  }
+});
+
+// ------------------------------------------------------------------ bits and pieces
+let toastTimer = null;
+function toast(msg) {
+  const el = document.getElementById('toast'); el.textContent = msg; el.classList.add('show');
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => el.classList.remove('show'), 2600);
+}
+function info(msg) { document.getElementById('tlinfo').textContent = msg; }
+
+document.getElementById('play').onclick = () => a.paused ? play() : pause();
+document.getElementById('mode').onclick = toggleMode;
+document.getElementById('speed').onchange = e => { a.playbackRate = +e.target.value; };
+document.getElementById('save').onclick = save;
+document.getElementById('keysbtn').onclick = () => keysBox.classList.add('show');
+keysBox.onclick = e => { if (e.target === keysBox) keysBox.classList.remove('show'); };
 document.getElementById('zin').onclick = () => zoom(0.8);
 document.getElementById('zout').onclick = () => zoom(1.25);
+document.getElementById('zfit').onclick = zoomFit;
+document.getElementById('snap').onclick = toggleSnap;
 document.getElementById('follow').onclick = e => { follow = !follow; e.target.classList.toggle('on', follow); };
-window.addEventListener('keydown', e => {
-  if (e.key === '=' || e.key === '+') zoom(0.8);
-  else if (e.key === '-' || e.key === '_') zoom(1.25);
-});
-a.addEventListener('seeked', () => { if (a.paused || !follow) viewAt(a.currentTime); });
-(function tick() { draw(); requestAnimationFrame(tick); })();
+a.addEventListener('play', () => { document.getElementById('play').innerHTML = '&#10074;&#10074; Pause'; });
+a.addEventListener('pause', () => { document.getElementById('play').innerHTML = '&#9654; Play'; });
+a.addEventListener('seeked', () => { if (a.paused) viewAt(a.currentTime); highlight(); });
+a.addEventListener('loadedmetadata', () => { if (view.dur > duration()) zoomFit(); });
 
-let last = null;
+// timeline height: drag the bar above it (remembered)
+(function () {
+  let h = 300;
+  try { h = +localStorage.getItem('lyricvid-tl-h') || 300; } catch (e) {}
+  const set = v => { h = Math.max(150, Math.min(innerHeight - 160, v)); document.documentElement.style.setProperty('--tl-h', h + 'px'); };
+  set(h);
+  const bar = document.getElementById('split');
+  bar.addEventListener('pointerdown', e => {
+    const y0 = e.clientY, h0 = h; bar.setPointerCapture(e.pointerId);
+    const move = ev => set(h0 - (ev.clientY - y0));
+    const up = () => { bar.removeEventListener('pointermove', move); bar.removeEventListener('pointerup', up);
+                       try { localStorage.setItem('lyricvid-tl-h', String(h)); } catch (err) {} };
+    bar.addEventListener('pointermove', move); bar.addEventListener('pointerup', up);
+  });
+})();
+
+let lastPlaying = null;
 a.addEventListener('timeupdate', () => {
   const p = sorted().filter(x => x.t != null && x.t <= a.currentTime).pop();
-  if (p !== last) { last = p; render(); }
+  if (p !== lastPlaying) { lastPlaying = p; render(); }
 });
+(function loop() { draw(); if (!a.paused) highlight(); requestAnimationFrame(loop); })();
 render();
+offerDraft();
 </script>
 </body>
 </html>

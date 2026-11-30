@@ -38,7 +38,7 @@ Hover over any control to see what it does. **Re-time lyrics** turns orange when
 
 1. **Song**
    - **New song…** opens a small window: paste the YouTube Music link and the lyrics, then click **Download & time lyrics**. Or click **Browse…** to open a project folder you already made.
-   - **Fix timing by ear** opens `sync.html`. When you're done there, click **Save lyrics.lrc**, then **Load saved timing…** in the panel and pick that file. The old timing is kept as `lyrics.lrc.bak`.
+   - **Fix timing by ear** opens `sync.html`, a timeline that works like Resolve's (see [Fix the timing](#fix-the-timing)). <kbd>Ctrl</kbd>+<kbd>S</kbd> there saves straight into `lyrics.lrc`; then click **Refresh** and **Re-time lyrics**. If your browser downloaded the file instead, use **Load saved timing…** and pick it. The old timing is kept as `lyrics.lrc.bak`.
 2. **Look**
    - **Main style:** pick an installed style and click **Add to pool**. If Resolve won't let a script do that, drag the style from **Effects → Titles → LyricVid** onto any timeline once and delete it from the timeline again. It stays in the Media Pool. Then click **Refresh**. Any Fusion title in the Media Pool works, including a Text+ you styled yourself.
    - **Section styles:** give parts of the song their own style. **Song sections** lists the song's sections. Pick one in **Style a section**, pick a style, and click **Set**. You can also type the list, for example `Chorus=LyricVid Big Center; Bridge=LyricVid Spin In`. A name covers every section that starts with it, so `Verse` covers *Verse 1* and *Verse 2*. The most specific name wins, so `Chorus 3=…` overrides `Chorus=…` for the last chorus.
@@ -168,26 +168,25 @@ To force one of these, add `--timing lrclib|whisper|even`.
 
 ## Fix the timing
 
-- **By ear:** open `sync.html` in a browser and play the song.
-  - <kbd>Space</kbd> stamps the outlined line. Its word times move along with it.
-  - <kbd>B</kbd> adds a break, where the lyrics leave the screen.
-  - <kbd>Backspace</kbd> undoes the last stamp.
-  - Click any line to jump back to it. <kbd>L</kbd> replays the outlined line.
-  - **Word times (karaoke):** words light up as they're sung, so you can see which are off.
-    - Press <kbd>W</kbd> to switch <kbd>Space</kbd> to stamping each word of the outlined line as it's sung.
-    - Or click a word, then press <kbd>[</kbd> or <kbd>]</kbd> to move it 0.05 s earlier or later (<kbd>Shift</kbd> for 0.25 s). <kbd>Enter</kbd> sets it to the current playback time.
-    - Words you don't stamp are spread evenly between the ones you do.
-    - **Syllables:** pick a word and press <kbd>S</kbd> (or double-click it on the timeline) to split it into parts that light up separately, for example `por|tion` when one part is held longer. Each part gets its own time and can be dragged like a word. <kbd>J</kbd> joins the parts again. In `lyrics.lrc`, parts are written with no space between them: `<00:12.00>por<00:12.40>tion`.
-  - **Timeline:** the strip at the bottom shows the song's waveform around the playhead, with the lines and words as blocks under it. If the project folder has a vocals file, its waveform is shown too; sung words line up with its bumps.
-    - Drag a word to move its start, or its right edge to move the next word.
-    - Drag a line to move it with its words, or drag only its left edge to move just the line.
-    - Drag empty space to scroll, and click it to jump there.
-    - <kbd>−</kbd> and <kbd>=</kbd> (or <kbd>Ctrl</kbd>+wheel) zoom. **Follow** keeps the playhead in view.
-  - When you're done, click **Save lyrics.lrc**, then run:
+- **By ear:** open `sync.html` in a browser (the panel's **Fix timing by ear** does this). It works like Resolve's timeline:
+  - **Timeline:** like Resolve's. It has a timecode ruler starting at 01:00:00:00, a Lyrics track and a Words track, and the song as an audio track (the vocals too, if the project has a vocals file). Sung words line up with the bumps in the vocals.
+  - **Right-click** a word, a line or empty space for everything you can do there, with its shortcut. That includes snapping a word to the nearest vocal onset, spreading a line's words evenly, and clearing word times.
+  - **Drag** a word to move its start, or its right edge to move the next word. Drag a line to move it with its words, or only its left edge to move just the line. Drag the ruler to scrub. Drags snap to the playhead, word starts and vocal onsets (<kbd>N</kbd> turns snapping off).
+  - **Keys, as in Resolve:**
+    - <kbd>Space</kbd> plays and pauses. <kbd>J</kbd>/<kbd>K</kbd>/<kbd>L</kbd> shuttle.
+    - <kbd>←</kbd>/<kbd>→</kbd> step one frame (<kbd>Shift</kbd>: one second). <kbd>↑</kbd>/<kbd>↓</kbd> jump between lines.
+    - <kbd>,</kbd>/<kbd>.</kbd> nudge the selection one frame (<kbd>Shift</kbd>: five frames). <kbd>Enter</kbd> starts it at the playhead.
+    - <kbd>Ctrl</kbd>+<kbd>B</kbd> splits a word into parts. <kbd>Ctrl</kbd>+<kbd>Z</kbd> undoes and <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Z</kbd> redoes.
+    - <kbd>Z</kbd>/<kbd>Shift</kbd>+<kbd>Z</kbd> zoom to the line or to the whole song. <kbd>?</kbd> lists every shortcut.
+  - **Stamping while it plays:** <kbd>M</kbd> marks the outlined line at the playhead. Its word times move along with it. <kbd>W</kbd> switches <kbd>M</kbd> to marking each word of the line as it's sung. Words you don't mark are spread evenly between the ones you do. <kbd>B</kbd> adds a break, where the lyrics leave the screen.
+  - **Syllables:** select a word and press <kbd>Ctrl</kbd>+<kbd>B</kbd> to split it into parts that light up separately, for example `por|tion` when one part is held longer. With the playhead inside the word, the second part starts there. <kbd>Ctrl</kbd>+<kbd>J</kbd> joins the parts again. In `lyrics.lrc`, parts are written with no space between them: `<00:12.00>por<00:12.40>tion`.
+  - **Saving:** <kbd>Ctrl</kbd>+<kbd>S</kbd>. In Edge or Chrome, pick the project's `lyrics.lrc` the first time. After that, Ctrl+S saves straight into it, and you then click **Refresh** and **Re-time lyrics** in the panel. Other browsers download `lyrics.lrc`; load it with **Load saved timing…** in the panel, or run:
 
 ```powershell
 python lyricvid.py build "projects/<artist-song>" --lrc "$HOME\Downloads\lyrics.lrc"
 ```
+
+  - Unsaved edits survive a reload: the page offers to restore them.
 
 - **By hand:** edit the `[mm:ss.xx]` times in `lyrics.lrc`, then run `build`.
 

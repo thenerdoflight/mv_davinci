@@ -1393,9 +1393,9 @@ def on_sync():
     LV.export_all(folder(), log)          # always rebuild it, so it shows the current lyrics.lrc
     page = os.path.join(folder(), "sync.html")
     os.startfile(page) if hasattr(os, "startfile") else None
-    log("sync.html opened in your browser. Lines: Space stamps the outlined line. Words: press W, then Space on "
-        "each word, or click a word and use [ and ] to move it. When done, click Save lyrics.lrc there, "
-        "then 'Load saved timing...' here.")
+    log("sync.html opened in your browser. It works like Resolve's timeline: Space plays, right-click anything "
+        "for options, ? lists the keys. Ctrl+S there saves into lyrics.lrc (pick it the first time); then click "
+        "Refresh and Re-time lyrics here.")
 
 
 whisper_job = None      # (Popen, folder) while stable-ts runs in its own window
