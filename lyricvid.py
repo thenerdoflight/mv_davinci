@@ -560,9 +560,34 @@ def write_fcpxml(song: Song, s: dict, audio: Path, path: Path) -> None:
     path.write_text("\n".join(x) + "\n", encoding="utf-8")
 
 
+PEAKS_PER_SECOND = 100
+
+
+def waveform_peaks(path: Path) -> Optional[str]:
+    """Loudness peaks of an audio file, PEAKS_PER_SECOND per second, as base64 bytes (0-255), for the
+    waveform in sync.html (a page opened from disk can't read the audio file itself). None without
+    ffmpeg or numpy."""
+    try:
+        import base64
+        import numpy as np
+        raw = subprocess.run(["ffmpeg", "-v", "error", "-i", str(path), "-ac", "1", "-ar", "8000", "-f", "s16le", "-"],
+                             capture_output=True, check=True).stdout
+    except (ImportError, OSError, subprocess.CalledProcessError):
+        return None
+    x = np.abs(np.frombuffer(raw, dtype=np.int16).astype(np.float32))
+    hop = 8000 // PEAKS_PER_SECOND
+    x = x[:len(x) // hop * hop].reshape(-1, hop).max(axis=1)
+    top = np.percentile(x, 99.5) or 1.0
+    return base64.b64encode((np.sqrt(np.clip(x / top, 0, 1)) * 255).astype(np.uint8).tobytes()).decode("ascii")
+
+
 def write_sync_page(song: Song, audio: Path, folder: Path) -> None:
     tpl = (HERE / "sync_template.html").read_text(encoding="utf-8")
+    vocals = find_vocals(folder)
     data = {"title": song.title, "artist": song.artist, "audio": audio.name,
+            "peaks": {"rate": PEAKS_PER_SECOND, "song": waveform_peaks(audio),
+                      "vocals": waveform_peaks(vocals) if vocals else None,
+                      "vocals_name": vocals.name if vocals else None},
             "lines": [{"text": l.text, "t": l.t, "section": l.section, "words": l.words} for l in song.lines]}
     blob = json.dumps(data, ensure_ascii=False).replace("</", "<\\/")
     (folder / "sync.html").write_text(tpl.replace("__DATA__", blob), encoding="utf-8")

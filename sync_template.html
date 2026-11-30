@@ -39,6 +39,13 @@
   .w:hover { background:#353845; }
   .est { color:var(--dim); font-size:12px; margin-left:6px; }
   .sec { color:var(--accent); font-size:12px; text-transform:uppercase; letter-spacing:.06em; padding:14px 10px 2px; }
+  body { padding-bottom:240px; }
+  #tl { position:fixed; left:0; right:0; bottom:0; background:var(--panel); border-top:1px solid #000; z-index:3; }
+  #tl .bar { display:flex; gap:8px; align-items:center; padding:6px 12px; font-size:13px; color:var(--dim); flex-wrap:wrap; }
+  #tl .bar button { padding:2px 9px; }
+  #tl .bar .info { margin-left:auto; color:var(--sung); font-family:ui-monospace, monospace; }
+  #wave { height:180px; width:100%; display:block; cursor:crosshair; touch-action:none; }
+  @media (max-width: 760px) { #tl .bar .hint { display:none; } }
 </style>
 </head>
 <body>
@@ -66,6 +73,16 @@
   <div id="sel"></div>
 </header>
 <ol id="list"></ol>
+<div id="tl">
+  <div class="bar">
+    <span>Timeline</span>
+    <button id="zout" title="Zoom out (-)">&minus;</button><button id="zin" title="Zoom in (=)">+</button>
+    <button id="follow" class="on" title="Keep the playhead in view while playing">Follow</button>
+    <span class="hint" title="Drag a word to move its start, its right edge to move the next word, a line to move it with its words (its left edge: only the line). Drag empty space to scroll, click it to jump there. Ctrl+wheel zooms.">Drag words or lines &middot; drag empty space to scroll &middot; click to jump</span>
+    <span class="info" id="tlinfo"></span>
+  </div>
+  <canvas id="wave"></canvas>
+</div>
 <script>
 const DATA = __DATA__;
 const a = document.getElementById('a');
@@ -292,6 +309,174 @@ window.addEventListener('keydown', e => {
   else if (k === 'ArrowLeft') { e.preventDefault(); a.currentTime = Math.max(0, a.currentTime - 3); }
   else if (k === 'ArrowRight') { e.preventDefault(); a.currentTime += 3; }
 });
+
+// ------------------------------------------------------------------ waveform timeline
+const cv = document.getElementById('wave'), cx = cv.getContext('2d');
+const P = DATA.peaks || {};
+const decode = b64 => b64 ? Uint8Array.from(atob(b64), c => c.charCodeAt(0)) : null;
+const peakSong = decode(P.song), peakVoc = decode(P.vocals), RATE = P.rate || 100;
+let view = { start: 0, dur: 8 }, follow = true, drag = null, hits = [], hover = null;
+const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+
+function lanes(h) {
+  const top = 16, wave = h - top - 58;
+  return peakVoc ? { tick: 0, song: [top, wave * 0.4], voc: [top + wave * 0.4, wave * 0.6], line: top + wave + 4, word: top + wave + 30 }
+                 : { tick: 0, song: [top, wave], voc: null, line: top + wave + 4, word: top + wave + 30 };
+}
+
+function drawPeaks(arr, y, h, color, X, W) {
+  if (!arr) return;
+  cx.fillStyle = color;
+  const pps = W / view.dur, mid = y + h / 2;
+  for (let px = 0; px < W; px++) {
+    const i0 = Math.floor((view.start + px / pps) * RATE), i1 = Math.max(i0 + 1, Math.floor((view.start + (px + 1) / pps) * RATE));
+    let m = 0;
+    for (let i = Math.max(0, i0); i < Math.min(arr.length, i1); i++) if (arr[i] > m) m = arr[i];
+    const bh = Math.max(1, m / 255 * (h - 2));
+    cx.fillRect(X + px, mid - bh / 2, 1, bh);
+  }
+}
+
+function draw() {
+  const dpr = window.devicePixelRatio || 1, W = cv.clientWidth, H = cv.clientHeight;
+  if (cv.width !== Math.round(W * dpr) || cv.height !== Math.round(H * dpr)) { cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr); }
+  cx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const now = a.currentTime;
+  if (follow && !a.paused && !drag) view.start = Math.max(0, now - view.dur * 0.3);
+  const pps = W / view.dur, X = t => (t - view.start) * pps, L = lanes(H);
+  cx.fillStyle = css('--bg'); cx.fillRect(0, 0, W, H);
+  // seconds grid
+  cx.font = '11px ui-monospace, monospace'; cx.textBaseline = 'top';
+  const step = view.dur > 30 ? 5 : view.dur > 12 ? 2 : view.dur > 4 ? 1 : 0.5;
+  for (let t = Math.ceil(view.start / step) * step; t < view.start + view.dur; t += step) {
+    cx.fillStyle = '#2a2c34'; cx.fillRect(X(t), 14, 1, H);
+    cx.fillStyle = css('--dim'); cx.fillText(fmt(t).replace(/^00:/, ''), X(t) + 3, 1);
+  }
+  drawPeaks(peakSong, L.song[0], L.song[1], peakVoc ? '#4a4d59' : '#7d8090', 0, W);
+  if (peakVoc) drawPeaks(peakVoc, L.voc[0], L.voc[1], '#6fb3d9', 0, W);
+  cx.fillStyle = css('--dim');
+  cx.fillText(peakVoc ? 'song' : (peakSong ? 'song' : 'no waveform (needs ffmpeg + numpy)'), 4, L.song[0] + 2);
+  if (peakVoc) cx.fillText('vocals', 4, L.voc[0] + 2);
+  // line and word blocks
+  hits = [];
+  const cur = lyrics()[cursor];
+  for (const it of lyrics()) {
+    if (it.t == null) continue;
+    const t0 = it.t, t1 = lineEnd(it);
+    if (t1 < view.start || t0 > view.start + view.dur) continue;
+    const x0 = X(t0), x1 = X(t1);
+    cx.fillStyle = it === cur ? '#4a2a2d' : '#2d3038'; cx.fillRect(x0, L.line, x1 - x0 - 1, 22);
+    cx.fillStyle = it === cur ? css('--accent') : '#5a5d68'; cx.fillRect(x0, L.line, 2, 22);
+    cx.save(); cx.beginPath(); cx.rect(x0, L.line, x1 - x0 - 2, 22); cx.clip();
+    cx.fillStyle = css('--text'); cx.font = '12px system-ui, sans-serif'; cx.textBaseline = 'middle';
+    cx.fillText(it.text, x0 + 5, L.line + 11); cx.restore();
+    hits.push({ kind: 'line', it, x0, x1, y0: L.line, y1: L.line + 22 });
+    const w = filled(it); if (!w) continue;
+    const own = wordsOf(it);
+    w.forEach(([t, word], k) => {
+      const e = k + 1 < w.length ? w[k + 1][0] : t1, a0 = X(t), a1 = X(e);
+      const isSel = sel && sel.it === it && sel.k === k, sung = now >= t && now < e;
+      cx.fillStyle = isSel ? css('--sung') : sung ? '#6b5a24' : own[k][0] != null ? '#33445a' : '#2b2f38';
+      cx.fillRect(a0, L.word, Math.max(1, a1 - a0 - 1), 24);
+      cx.fillStyle = isSel ? '#111' : '#9fc4ea'; cx.fillRect(a0, L.word, 2, 24);
+      cx.save(); cx.beginPath(); cx.rect(a0, L.word, a1 - a0 - 2, 24); cx.clip();
+      cx.fillStyle = isSel ? '#111' : css('--text'); cx.font = '12px system-ui, sans-serif'; cx.textBaseline = 'middle';
+      cx.fillText(word, a0 + 5, L.word + 12); cx.restore();
+      hits.push({ kind: 'word', it, k, x0: a0, x1: a1, y0: L.word, y1: L.word + 24 });
+    });
+  }
+  // playhead
+  cx.fillStyle = css('--accent'); cx.fillRect(X(now) - 1, 14, 2, H);
+  document.getElementById('tlinfo').textContent =
+    drag && drag.label ? drag.label : sel ? `${wordsOf(sel.it)[sel.k][1]} ${fmt((filled(sel.it) || [])[sel.k]?.[0])}` : fmt(now);
+}
+
+function hitAt(x, y) {
+  for (let i = hits.length - 1; i >= 0; i--) { const h = hits[i]; if (x >= h.x0 && x <= h.x1 && y >= h.y0 && y <= h.y1) return h; }
+  return null;
+}
+
+cv.addEventListener('pointerdown', e => {
+  const r = cv.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top, h = hitAt(x, y);
+  try { cv.setPointerCapture(e.pointerId); } catch (err) { /* synthetic pointer */ }
+  drag = { x, start: view.start, moved: false, h };
+  if (h && h.kind === 'word') {
+    let k = h.k;
+    if (x > h.x1 - 6 && k + 1 < wordsOf(h.it).length) k++;      // right edge: the next word's start
+    drag.k = k; drag.orig = filled(h.it); drag.undo = { kind: 'words', it: h.it, old: h.it.words, oldT: h.it.t };
+    sel = { it: h.it, k }; cursor = lyrics().indexOf(h.it); render(); showSel();
+  } else if (h && h.kind === 'line') {
+    drag.orig = { t: h.it.t, words: h.it.words }; drag.undo = { kind: 'words', it: h.it, old: h.it.words, oldT: h.it.t };
+    drag.edge = x < h.x0 + 6;                                      // left edge: only the line start
+    cursor = lyrics().indexOf(h.it); sel = null; render(); showSel();
+  }
+});
+
+cv.addEventListener('pointermove', e => {
+  const r = cv.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
+  if (!drag) {
+    const h = hitAt(x, y);
+    cv.style.cursor = !h ? 'crosshair' : (h.kind === 'word' && x > h.x1 - 6) || x < h.x0 + 6 ? 'ew-resize' : 'grab';
+    return;
+  }
+  const dx = x - drag.x, dt = dx * view.dur / cv.clientWidth;
+  if (Math.abs(dx) > 3) drag.moved = true;
+  if (!drag.moved) return;
+  const h = drag.h;
+  if (h && h.kind === 'word') {
+    if (drag.undo) { undo.push(drag.undo); drag.undo = null; }
+    const w = drag.orig.map(v => [v[0], v[1]]), k = drag.k;
+    const lo = k ? w[k - 1][0] + 0.02 : 0, hi = k + 1 < w.length ? w[k + 1][0] - 0.02 : lineEnd(h.it) - 0.02;
+    w[k][0] = r2(Math.min(hi, Math.max(lo, drag.orig[k][0] + dt)));
+    h.it.words = w;
+    if (k === 0 && w[0][0] < h.it.t) h.it.t = w[0][0];
+    drag.label = `${w[k][1]} ${fmt(w[k][0])}`;
+  } else if (h && h.kind === 'line') {
+    if (drag.undo) { undo.push(drag.undo); drag.undo = null; }
+    const o = drag.orig;
+    h.it.t = r2(o.t + dt);
+    if (!drag.edge && o.words) h.it.words = o.words.map(([t, w]) => [t == null ? null : r2(t + dt), w]);
+    drag.label = `line ${fmt(h.it.t)}`;
+  } else {
+    follow = false; document.getElementById('follow').classList.remove('on');
+    view.start = Math.max(0, drag.start - dt);
+  }
+});
+
+cv.addEventListener('pointerup', e => {
+  if (!drag) return;
+  const r = cv.getBoundingClientRect(), x = e.clientX - r.left;
+  if (!drag.moved && !(drag.h && drag.h.kind !== 'line')) a.currentTime = Math.max(0, view.start + x * view.dur / cv.clientWidth);
+  else if (!drag.moved && drag.h && drag.h.kind === 'word') {
+    const t = (filled(drag.h.it) || [])[drag.k]?.[0]; if (t != null) a.currentTime = Math.max(0, t - 0.3);
+  }
+  const changed = drag.moved && drag.h;
+  drag = null;
+  if (changed) { render(); showSel(); }
+});
+
+cv.addEventListener('wheel', e => {
+  e.preventDefault();
+  if (e.ctrlKey || e.metaKey) { zoom(e.deltaY > 0 ? 1.25 : 0.8, e.offsetX / cv.clientWidth); return; }
+  follow = false; document.getElementById('follow').classList.remove('on');
+  view.start = Math.max(0, view.start + (e.deltaX || e.deltaY) * view.dur / 1500);
+}, { passive: false });
+
+function zoom(f, anchor = 0.3) {
+  const t = view.start + view.dur * anchor;
+  view.dur = Math.min(60, Math.max(1.5, view.dur * f));
+  view.start = Math.max(0, t - view.dur * anchor);
+}
+function viewAt(t) { if (t != null) view.start = Math.max(0, t - view.dur * 0.3); }
+document.getElementById('zin').onclick = () => zoom(0.8);
+document.getElementById('zout').onclick = () => zoom(1.25);
+document.getElementById('follow').onclick = e => { follow = !follow; e.target.classList.toggle('on', follow); };
+window.addEventListener('keydown', e => {
+  if (e.key === '=' || e.key === '+') zoom(0.8);
+  else if (e.key === '-' || e.key === '_') zoom(1.25);
+});
+a.addEventListener('seeked', () => { if (a.paused || !follow) viewAt(a.currentTime); });
+(function tick() { draw(); requestAnimationFrame(tick); })();
 
 let last = null;
 a.addEventListener('timeupdate', () => {
