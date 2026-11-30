@@ -36,6 +36,7 @@
   .w.sung { color:var(--sung); }
   .w.next { outline:1px dashed var(--sung); }
   .w.sel { background:var(--sung); color:#111; }
+  .w.cont { border-left:1px dotted var(--dim); border-radius:0 4px 4px 0; padding-left:0; }
   .w:hover { background:#353845; }
   .est { color:var(--dim); font-size:12px; margin-left:6px; }
   .sec { color:var(--accent); font-size:12px; text-transform:uppercase; letter-spacing:.06em; padding:14px 10px 2px; }
@@ -66,7 +67,7 @@
     <kbd>Backspace</kbd> undo · <kbd>&larr;</kbd>/<kbd>&rarr;</kbd> seek 3s · <kbd>L</kbd> replay the outlined line · click a line to jump to it.<br>
     <b>Words</b> (karaoke): <kbd>W</kbd> switches <kbd>Space</kbd> to stamp each word of the outlined line as it's sung.
     Or click one word, then <kbd>[</kbd>/<kbd>]</kbd> move it 0.05s earlier/later (<kbd>Shift</kbd>: 0.25s), <kbd>Enter</kbd> sets it to now,
-    <kbd>Esc</kbd> lets go. With no word picked, <kbd>[</kbd>/<kbd>]</kbd> move the whole outlined line.<br>
+    <kbd>Esc</kbd> lets go. <kbd>S</kbd> splits the picked word into parts timed separately (por|tion), <kbd>J</kbd> joins them back. With no word picked, <kbd>[</kbd>/<kbd>]</kbd> move the whole outlined line.<br>
     Then click <b>Save lyrics.lrc</b> and, in Resolve's LyricVid panel, <b>Load saved timing...</b>
     (or run <code>python lyricvid.py build &lt;folder&gt; --lrc &lt;saved file&gt;</code>).
   </details>
@@ -106,10 +107,70 @@ function lineEnd(it) {
 }
 
 // every word of a line as [time or null, word]; lines without word times start all-null
+const JOIN = '\u2060';   // a piece that continues the word before it ("por" + JOIN "tion")
+const bare = w => w.startsWith(JOIN) ? w.slice(1) : w;
+function wordsText(ws) {
+  let out = '';
+  for (const [, w] of ws) out += w.startsWith(JOIN) ? w.slice(1) : (out ? ' ' : '') + w;
+  return out;
+}
 function wordsOf(it) {
   const ws = it.text.split(/\s+/).filter(Boolean);
-  if (it.words && it.words.length === ws.length) return it.words.map(w => [w[0], w[1]]);
+  if (it.words && wordsText(it.words) === ws.join(' ')) return it.words.map(w => [w[0], w[1]]);
   return ws.map(w => [null, w]);
+}
+
+// a first guess at where a word splits into syllables: vowel groups, V|CV and VC|CV
+function guessSplit(word) {
+  const vowel = c => /[aeiouy]/i.test(c), groups = [];
+  for (let i = 0; i < word.length;) {
+    if (vowel(word[i])) { let j = i; while (j < word.length && vowel(word[j])) j++; groups.push([i, j]); i = j; } else i++;
+  }
+  if (groups.length > 1 && /e/i.test(word.slice(-1)) && groups[groups.length - 1][0] === word.length - 1) groups.pop();
+  if (groups.length < 2) return word;
+  let out = '', from = 0;
+  for (let g = 0; g + 1 < groups.length; g++) {
+    const c0 = groups[g][1], n = groups[g + 1][0] - c0, cut = n <= 1 ? c0 : c0 + 1;
+    out += word.slice(from, cut) + '|'; from = cut;
+  }
+  return out + word.slice(from);
+}
+
+function splitWord(it, k) {
+  const w = wordsOf(it), piece = w[k];
+  const typed = prompt(`Split "${bare(piece[1])}" into parts that light up separately. Put a | where it breaks:`,
+                       guessSplit(bare(piece[1])));
+  if (!typed) return;
+  const parts = typed.split('|').map(x => x.trim()).filter(Boolean);
+  if (parts.length < 2) return;
+  if (parts.join('') !== bare(piece[1])) { alert(`The parts must spell "${bare(piece[1])}" exactly.`); return; }
+  undo.push({ kind: 'words', it, old: it.words, oldT: it.t });
+  const f = filled(it) || seedTimes(it);
+  const t0 = f[k][0], t1 = k + 1 < f.length ? f[k + 1][0] : lineEnd(it);
+  let chars = 0;
+  const pieces = parts.map((txt, i) => {
+    const t = r2(t0 + (t1 - t0) * chars / bare(piece[1]).length); chars += txt.length;
+    return [t, (i === 0 ? (piece[1].startsWith(JOIN) ? JOIN : '') : JOIN) + txt];
+  });
+  it.words = f.slice(0, k).concat(pieces, f.slice(k + 1));
+  sel = { it, k }; render(); showSel();
+}
+
+function joinWord(it, k) {
+  const w = wordsOf(it);
+  let at = w[k][1].startsWith(JOIN) ? k - 1 : (k + 1 < w.length && w[k + 1][1].startsWith(JOIN) ? k : -1);
+  if (at < 0) return;
+  undo.push({ kind: 'words', it, old: it.words, oldT: it.t });
+  w[at] = [w[at][0], w[at][1] + bare(w[at + 1][1])];
+  w.splice(at + 1, 1);
+  it.words = w; sel = { it, k: at }; render(); showSel();
+}
+
+// times for a line that has none yet: spread over the line by length, like the panel's estimate
+function seedTimes(it) {
+  const w = wordsOf(it), t0 = it.t ?? 0, t1 = lineEnd(it), total = w.reduce((n, x) => n + bare(x[1]).length, 0) || 1;
+  let chars = 0;
+  return w.map(([, word]) => { const t = r2(t0 + (t1 - t0) * chars / total); chars += bare(word).length; return [t, word]; });
 }
 
 // fill words that have no time yet evenly between their timed neighbours (line start / end)
@@ -149,9 +210,11 @@ function render() {
         const s = document.createElement('span');
         s.className = 'w' + (t != null ? ' timed' : '') + (sel && sel.it === it && sel.k === k ? ' sel' : '')
                     + (wordMode && it === cur && k === wcursor ? ' next' : '');
-        s.textContent = word; s.title = t != null ? fmt(t) : 'no time yet';
+        if (word.startsWith(JOIN)) s.className += ' cont';
+        else if (k) x.appendChild(document.createTextNode(' '));
+        s.textContent = bare(word); s.title = (t != null ? fmt(t) : 'no time yet') + ' · S splits, J joins';
         s.onclick = e => { e.stopPropagation(); pickWord(it, k); };
-        x.appendChild(s); x.appendChild(document.createTextNode(' '));
+        x.appendChild(s);
         list.push(s);
       });
       if (!it.words) { const n = document.createElement('span'); n.className = 'est'; n.textContent = 'word times estimated'; x.appendChild(n); }
@@ -182,7 +245,7 @@ function highlight() {
 
 function showSel() {
   const el = document.getElementById('sel');
-  if (sel) { const w = wordsOf(sel.it)[sel.k]; el.textContent = `"${w[1]}" at ${fmt(w[0])}  ·  [ / ] move it, Enter = now, Esc = let go`; }
+  if (sel) { const w = wordsOf(sel.it)[sel.k]; el.textContent = `"${bare(w[1])}" at ${fmt(w[0])}  ·  [ / ] move it, Enter = now, S split, J join, Esc = let go`; }
   else el.textContent = wordMode ? `Stamping words: Space marks "${(wordsOf(lyrics()[cursor] || {text: ''})[wcursor] || [, ''])[1]}"` : '';
 }
 
@@ -256,7 +319,12 @@ function toLrc() {
     if (it.t == null) continue;
     if (it.section) out.push('', '; ' + it.section);
     const w = it.text && it.words ? filled(it) : null;
-    const body = w ? w.map(([t, word]) => '<' + fmt(t) + '>' + word).join(' ') : it.text;
+    let body = it.text;
+    if (w) {
+      body = '';
+      for (const [t, word] of w) body += word.startsWith(JOIN) ? '<' + fmt(t) + '>' + word.slice(1)
+                                                                : (body ? ' ' : '') + '<' + fmt(t) + '>' + word;
+    }
     out.push('[' + fmt(it.t) + ']' + body);
   }
   return out.join('\n') + '\n';
@@ -306,6 +374,8 @@ window.addEventListener('keydown', e => {
   else if (k === ']' || k === '}') { e.preventDefault(); nudge(e.shiftKey ? 0.25 : 0.05); }
   else if (k === 'Enter' && sel) { e.preventDefault(); setWord(sel.it, sel.k, a.currentTime); render(); showSel(); }
   else if (k === 'Escape') { sel = null; render(); showSel(); }
+  else if ((k === 's' || k === 'S') && sel) { e.preventDefault(); splitWord(sel.it, sel.k); }
+  else if ((k === 'j' || k === 'J') && sel) { e.preventDefault(); joinWord(sel.it, sel.k); }
   else if (k === 'ArrowLeft') { e.preventDefault(); a.currentTime = Math.max(0, a.currentTime - 3); }
   else if (k === 'ArrowRight') { e.preventDefault(); a.currentTime += 3; }
 });
@@ -378,10 +448,12 @@ function draw() {
       const isSel = sel && sel.it === it && sel.k === k, sung = now >= t && now < e;
       cx.fillStyle = isSel ? css('--sung') : sung ? '#6b5a24' : own[k][0] != null ? '#33445a' : '#2b2f38';
       cx.fillRect(a0, L.word, Math.max(1, a1 - a0 - 1), 24);
-      cx.fillStyle = isSel ? '#111' : '#9fc4ea'; cx.fillRect(a0, L.word, 2, 24);
+      cx.fillStyle = isSel ? '#111' : '#9fc4ea';
+      if (word.startsWith(JOIN)) for (let yy = L.word; yy < L.word + 24; yy += 4) cx.fillRect(a0, yy, 2, 2);
+      else cx.fillRect(a0, L.word, 2, 24);
       cx.save(); cx.beginPath(); cx.rect(a0, L.word, a1 - a0 - 2, 24); cx.clip();
       cx.fillStyle = isSel ? '#111' : css('--text'); cx.font = '12px system-ui, sans-serif'; cx.textBaseline = 'middle';
-      cx.fillText(word, a0 + 5, L.word + 12); cx.restore();
+      cx.fillText(bare(word), a0 + 5, L.word + 12); cx.restore();
       hits.push({ kind: 'word', it, k, x0: a0, x1: a1, y0: L.word, y1: L.word + 24 });
     });
   }
@@ -453,6 +525,11 @@ cv.addEventListener('pointerup', e => {
   const changed = drag.moved && drag.h;
   drag = null;
   if (changed) { render(); showSel(); }
+});
+
+cv.addEventListener('dblclick', e => {
+  const r = cv.getBoundingClientRect(), h = hitAt(e.clientX - r.left, e.clientY - r.top);
+  if (h && h.kind === 'word') splitWord(h.it, h.k);
 });
 
 cv.addEventListener('wheel', e => {

@@ -85,6 +85,18 @@ TS_RE = re.compile(r"\[(\d{1,3}):(\d{1,2}(?:[.:]\d{1,3})?)\]")
 META_RE = re.compile(r"^\[(ti|ar|al|by|offset|length|re|ve|au):(.*)\]\s*$", re.I)
 SECTION_RE = re.compile(r"^\s*[\[(]([^\]\)]{1,40})[\])]\s*$")   # [Chorus] or (Verse 2)
 WORD_TS_RE = re.compile(r"<(\d{1,3}):(\d{1,2}(?:[.:]\d{1,3})?)>")
+# A word can be timed in pieces ("por" + "tion", for a syllable held longer). In lyrics.lrc the pieces
+# are written with no space between them: <00:12.00>por<00:12.40>tion. In memory, a piece that
+# continues the word before it starts with JOIN (the Unicode word joiner, never in typed lyrics).
+JOIN = "\u2060"
+
+
+def words_text(words) -> str:
+    """The line text a list of (time, word-or-piece) spells: pieces join without a space."""
+    out = ""
+    for _, w in words:
+        out += w[len(JOIN):] if w.startswith(JOIN) else (" " if out else "") + w
+    return out
 
 
 def split_word_tags(s: str) -> tuple:
@@ -96,12 +108,17 @@ def split_word_tags(s: str) -> tuple:
     pre = parts[0].strip()
     if pre:
         words.append((None, pre))
+    prev_raw = parts[0]
     for i in range(1, len(parts), 3):
         t = int(parts[i]) * 60 + float(parts[i + 1].replace(":", "."))
-        w = parts[i + 2].strip()
+        raw = parts[i + 2]
+        w = raw.strip()
         if w:
-            words.append((t, w))
-    text = " ".join(w for _, w in words)
+            # no space between the previous piece and this tag: same word, timed in pieces
+            joined = bool(words) and prev_raw.strip() != "" and not prev_raw[-1:].isspace()
+            words.append((t, (JOIN + w) if joined else w))
+            prev_raw = raw
+    text = words_text(words)
     timed = [(t, w) for t, w in words if t is not None]
     return text, (timed if len(timed) == len(words) else None)
 
@@ -178,7 +195,10 @@ def to_lrc(song: Song) -> str:
             out.append("")
             out.append(f"; {l.section}")
         if l.words and l.text:
-            body = " ".join(f"<{fmt_ts(t)[1:-1]}>{w}" for t, w in l.words)
+            body = ""
+            for t, w in l.words:
+                tag = f"<{fmt_ts(t)[1:-1]}>"
+                body += tag + w[len(JOIN):] if w.startswith(JOIN) else (" " if body else "") + tag + w
         else:
             body = l.text
         out.append(f"{fmt_ts(l.t or 0)}{body}")

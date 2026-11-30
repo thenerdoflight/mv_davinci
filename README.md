@@ -163,6 +163,7 @@ To force one of these, add `--timing lrclib|whisper|even`.
     - Press <kbd>W</kbd> to switch <kbd>Space</kbd> to stamping each word of the outlined line as it's sung.
     - Or click a word, then press <kbd>[</kbd> or <kbd>]</kbd> to move it 0.05 s earlier or later (<kbd>Shift</kbd> for 0.25 s). <kbd>Enter</kbd> sets it to the current playback time.
     - Words you don't stamp are spread evenly between the ones you do.
+    - **Syllables:** pick a word and press <kbd>S</kbd> (or double-click it on the timeline) to split it into parts that light up separately, for example `por|tion` when one part is held longer. Each part gets its own time and can be dragged like a word. <kbd>J</kbd> joins the parts again. In `lyrics.lrc`, parts are written with no space between them: `<00:12.00>por<00:12.40>tion`.
   - **Timeline:** the strip at the bottom shows the song's waveform around the playhead, with the lines and words as blocks under it. If the project folder has a vocals file, its waveform is shown too; sung words line up with its bumps.
     - Drag a word to move its start, or its right edge to move the next word.
     - Drag a line to move it with its words, or drag only its left edge to move just the line.

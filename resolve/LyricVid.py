@@ -324,6 +324,22 @@ def style_clip(item, center=None, size_mul=None, alpha=None):
         item.SetProperty("Opacity", alpha * 100)
 
 
+def piece_spans(shown, words):
+    """Character span in the shown text (uppercased, wrapped) of each timed word, or of each piece of a
+    word timed in pieces ('por' + 'tion'), so every piece lights up at its own time."""
+    spans, pos = [], 0
+    for _t, w in words:
+        cont = w.startswith(LV.JOIN)
+        piece = w[len(LV.JOIN):] if cont else w
+        if not cont:
+            while pos < len(shown) and shown[pos].isspace():
+                pos += 1
+        end = min(len(shown), pos + len(piece))
+        spans.append((pos, end))
+        pos = end
+    return spans
+
+
 def key_karaoke(item, line, shown, fps, frames, highlight=True):
     """Key the karaoke highlight ('End' = fraction of characters shown) to each word's start time."""
     comp = comp_of(item)
@@ -345,8 +361,8 @@ def key_karaoke(item, line, shown, fps, frames, highlight=True):
             hl.SetInput("End", 0.0, base)
         else:
             total = max(1, len(shown))
-            spans = [m.span() for m in re.finditer(r"\S+", shown)]
             words = line["words"]
+            spans = piece_spans(shown, words)
             keys = {0: 0.0}
             for k, (t, _w) in enumerate(words[:len(spans)]):
                 a = max(0, int(round((t - line["start"]) * fps)))
