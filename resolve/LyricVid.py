@@ -6,6 +6,7 @@
 #   "Next line" (small preview of the coming lyric) | "Lyrics" (one animated title per line)
 #   A1 the song, with section markers on the timeline and beat/bar markers on the song clip.
 # Every part can be redone on its own, so media you placed by hand is never thrown away.
+import importlib.util
 import json
 import math
 import os
@@ -699,8 +700,13 @@ def python_has(py, module):
 
 
 def whisper_python():
-    """A Python on this PC that has stable-ts installed, as a command list, or None.
-    Inside Resolve sys.executable may be Resolve itself, so look on the PATH too."""
+    """A Python on this PC that has stable-ts installed, as a command list, or None."""
+    return python_with("stable_whisper")
+
+
+def python_with(*modules):
+    """A Python on this PC that can import all of modules, as a command list, or None. Resolve runs this
+    panel in its own Python, which often lacks yt-dlp, stable-ts or demucs, so look on the PATH too."""
     cands = []
     if os.path.basename(sys.executable or "").lower().startswith("python"):
         cands.append([sys.executable])
@@ -710,14 +716,9 @@ def whisper_python():
             cands.append([w])
     if shutil.which("py"):
         cands.append([shutil.which("py"), "-3"])
-    probe = "import importlib.util, sys; sys.exit(0 if importlib.util.find_spec('stable_whisper') else 1)"
-    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     for c in cands:
-        try:
-            if subprocess.run(c + ["-c", probe], capture_output=True, timeout=30, creationflags=flags).returncode == 0:
-                return c
-        except (OSError, subprocess.SubprocessError):
-            pass
+        if all(python_has(c, m) for m in modules):
+            return c
     return None
 
 
@@ -1110,6 +1111,7 @@ def refresh(ev=None):
     show_section_style()
     if ev is not None:              # the Refresh button: also re-read the project
         check_whisper_job()
+        check_new_song_job()
         show_status()
 
 
@@ -1221,6 +1223,27 @@ def guarded(fn):
 
 
 new_song_win = None
+new_song_job = None     # (process, start time) while a new project is made in its own window
+
+
+def check_new_song_job():
+    """Called on Refresh: open the project a finished New song window made."""
+    global new_song_job
+    if not new_song_job or new_song_job[0].poll() is None:
+        return
+    proc, started = new_song_job
+    new_song_job = None
+    if proc.returncode != 0:
+        log("Making the new project failed; its window shows why.")
+        return
+    made = [os.path.join(PROJECTS, d) for d in os.listdir(PROJECTS)
+            if os.path.isfile(os.path.join(PROJECTS, d, "project.json"))
+            and os.path.getmtime(os.path.join(PROJECTS, d, "project.json")) >= started - 1]
+    if made:
+        f = max(made, key=lambda d: os.path.getmtime(os.path.join(d, "project.json")))
+        remember_folder(f)
+        recall(f)
+        log(f"New project ready: {f}. Check the timing (Fix timing by ear) if needed, then Build new timeline.")
 
 
 def open_new_song(ev=None):
@@ -1245,9 +1268,27 @@ def open_new_song(ev=None):
     d = dlg.GetItems()
 
     def create(ev=None):
+        global new_song_job
         url, text = d["NewUrl"].Text.strip(), d["NewLyrics"].PlainText
         if not url or not text.strip():
             d["NewNote"].Text = "Paste a YouTube Music link and the lyrics first."
+            return
+        if importlib.util.find_spec("yt_dlp") is None:
+            # Resolve's Python can't download: make the project with a Python that can, in its own window
+            py = python_with("yt_dlp", "numpy")
+            if not py:
+                d["NewNote"].Text = "yt-dlp isn't installed for any Python on this PC. Run:  pip install -r requirements.txt"
+                return
+            lyr = os.path.join(tempfile.gettempdir(), "lyricvid_new_lyrics.txt")
+            with open(lyr, "w", encoding="utf-8") as fh:
+                fh.write(text)
+            args = ["new", url, lyr, "--out", PROJECTS] + (["--vertical"] if d["NewVertical"].Checked else [])
+            new_song_job = (start_cli_job(py, args, bool(itm["WhisperAdmin"].Checked), "LyricVid - new song",
+                                          "Done. Go back to Resolve and click Refresh in the LyricVid panel."),
+                            time.time())
+            dlg.Hide()
+            log("Making the new project in its own window (Resolve's Python can't download songs). "
+                "When it says Done, click Refresh here.")
             return
         d["NewNote"].Text = "Working... see the log in the main window."
         log("making a new project... (Resolve may look frozen while the song downloads)")

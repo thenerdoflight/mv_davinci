@@ -32,6 +32,8 @@ Open it from **Workspace → Scripts → LyricVid** (this works in the free vers
 
 The box at the top, **Where you left off**, opens on the project behind the timeline you have open (or the last one you used). It shows the lyrics and timeline state and the last things done to the project, from the panel or the command line. It also tells you when `lyrics.lrc` changed after the lyrics were last placed, so you know to re-time.
 
+Resolve runs the panel in its own Python, which may not have yt-dlp, stable-ts or demucs. When it doesn't, the panel does those jobs (New song, Whisper, model downloads) with a Python on your PATH that does, in a separate window, so Resolve stays usable. When that window says Done, click **Refresh**.
+
 Hover over any control to see what it does. **Re-time lyrics** turns orange when `lyrics.lrc` is newer than the lyrics on the timeline.
 
 1. **Song**
