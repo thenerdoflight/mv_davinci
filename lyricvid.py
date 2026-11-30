@@ -25,6 +25,7 @@ from __future__ import annotations
 import argparse
 import difflib
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -283,7 +284,198 @@ def reference_breaks(ref: List[Line]) -> List[Line]:
     return [Line(text="", t=l.t) for l in ref if not l.text and l.t is not None]
 
 
-WHISPER_MODELS = ("tiny", "base", "small", "medium", "large-v3")
+# Whisper sizes the panel offers, smallest first. ".en" models only know English (a little better for it).
+WHISPER_MODELS = ("tiny", "tiny.en", "base", "base.en", "small", "small.en", "medium", "medium.en",
+                  "large-v3-turbo", "large-v3", "large-v2", "large-v1")
+WHISPER_MB = {"tiny": 75, "base": 145, "small": 484, "medium": 1528, "large-v3-turbo": 1621,
+              "large-v3": 3087, "large-v2": 3087, "large-v1": 3087}
+WHISPER_USE = {"tiny": "fastest, roughest", "base": "fast; good with a vocals stem", "small": "better word placement",
+               "medium": "better still, slow on a CPU", "large-v3-turbo": "close to large, much faster",
+               "large-v3": "most accurate, very slow on a CPU", "large-v2": "older large", "large-v1": "oldest large"}
+MODELS_DIR = HERE / "models"          # Whisper, demucs and voice-detection models live here, not in a per-user cache
+
+
+def whisper_model_dirs() -> List[Path]:
+    """Where Whisper models are looked for: the tool's models folder, then Whisper's usual cache."""
+    cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "whisper"
+    return [MODELS_DIR / "whisper", cache]
+
+
+def find_whisper_model(name: str) -> Optional[Path]:
+    """The file for a Whisper model already on this PC: a .pt path, or a size like 'base'."""
+    p = Path(name)
+    if p.suffix == ".pt":
+        return p if p.is_file() else None
+    for d in whisper_model_dirs():
+        if (d / f"{name}.pt").is_file():
+            return d / f"{name}.pt"
+    return None
+
+
+def use_local_models() -> None:
+    """Point demucs (Hugging Face hub, else torch.hub) and Silero voice detection (torch.hub) at the
+    models folder, so they download once and are found there after."""
+    os.environ.setdefault("TORCH_HOME", str(MODELS_DIR / "torch"))
+    os.environ.setdefault("HF_HUB_CACHE", str(MODELS_DIR / "huggingface"))
+
+
+def torch_home() -> Path:
+    return Path(os.environ.get("TORCH_HOME") or MODELS_DIR / "torch")
+
+
+def hf_cache() -> Path:
+    return Path(os.environ.get("HF_HUB_CACHE") or MODELS_DIR / "huggingface")
+
+
+def demucs_hf_repo() -> str:
+    """The Hugging Face repo demucs loads htdemucs from (demucs 4.1+), e.g. 'adefossez/HTDemucs'."""
+    try:
+        from demucs.hf import DEFAULT_NAMESPACE, hf_repo_name  # type: ignore
+        return f"{DEFAULT_NAMESPACE}/{hf_repo_name('htdemucs')}"
+    except Exception:
+        return ""
+
+
+def demucs_local() -> Optional[Path]:
+    repo = demucs_hf_repo()
+    if repo:
+        hits = sorted((hf_cache() / ("models--" + repo.replace("/", "--")) / "snapshots").glob("*/*.safetensors"))
+        if hits:
+            return hits[0]
+    legacy = torch_home() / "hub" / "checkpoints" / demucs_source()[1]
+    return legacy if legacy.is_file() else None
+
+
+def demucs_source() -> Tuple[str, str]:
+    """(download URL, file name) of the htdemucs model stable-ts uses, read from the installed demucs."""
+    try:
+        import demucs  # type: ignore
+        from demucs.pretrained import ROOT_URL  # type: ignore
+        root, d = "", Path(demucs.__file__).parent / "remote"
+        sig = (d / "htdemucs.yaml").read_text(encoding="utf-8").split("'")[1]
+        for line in (d / "files.txt").read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if line.startswith("root:"):                  # "root: hybrid_transformer/"
+                root = line.split(":", 1)[1].strip()
+            elif line.startswith(sig):
+                return ROOT_URL + root + line, line
+    except Exception:
+        pass
+    return "https://dl.fbaipublicfiles.com/demucs/hybrid_transformer/955717e8-8726e21a.th", "955717e8-8726e21a.th"
+
+
+def model_catalog() -> List[dict]:
+    """Every model the word timing can use: what it's for, its size, where it downloads from, and
+    whether it is on this PC already. Sources come from the installed packages where possible."""
+    try:
+        import whisper  # type: ignore  (openai-whisper, installed with stable-ts)
+        urls = dict(whisper._MODELS)
+    except Exception:
+        urls = {}
+    rows = []
+    for name in WHISPER_MODELS:
+        base = name[:-3] if name.endswith(".en") else name
+        use = WHISPER_USE.get(base, "") + (" (English only)" if name.endswith(".en") else "")
+        f = find_whisper_model(name)
+        rows.append({"id": name, "kind": "Whisper", "use": f"Word timing: {use}", "mb": WHISPER_MB.get(base),
+                     "source": urls.get(name, "https://github.com/openai/whisper"),
+                     "project": "https://github.com/openai/whisper", "license": "MIT, OpenAI", "path": f})
+    url, _fname = demucs_source()
+    hub = torch_home() / "hub"
+    repo = demucs_hf_repo()
+    rows.append({"id": "demucs", "kind": "demucs htdemucs", "use": "Separates the vocals from the song (Separate vocals)",
+                 "mb": 84, "source": (f"https://huggingface.co/{repo} (falls back to {url})" if repo else url),
+                 "project": "https://github.com/facebookresearch/demucs", "license": "MIT, Meta",
+                 "path": demucs_local()})
+    vad_dir = hub / "snakers4_silero-vad_master"
+    vad_dir = vad_dir if (vad_dir / "hubconf.py").is_file() else Path("/nonexistent")
+    rows.append({"id": "vad", "kind": "Silero VAD", "use": "Voice detection: keeps words out of silences",
+                 "mb": 2, "source": VAD_ZIP + "  (GitHub, master branch)",
+                 "project": "https://github.com/snakers4/silero-vad", "license": "MIT, Silero",
+                 "path": vad_dir if vad_dir.is_dir() else None})
+    return rows
+
+
+VAD_ZIP = "https://codeload.github.com/snakers4/silero-vad/zip/refs/heads/master"
+
+
+def fetch(url: str, dest: Path) -> None:
+    """Download url to dest. Some PCs' Windows certificate store can't verify GitHub's download hosts,
+    so retry with the certifi bundle (installed with requests) when the system check fails."""
+    import ssl
+    import urllib.error
+    contexts = [ssl.create_default_context()]
+    try:
+        import certifi  # type: ignore
+        contexts.append(ssl.create_default_context(cafile=certifi.where()))
+    except ImportError:
+        pass
+    last = None
+    for ctx in contexts:
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "lyricvid"})
+            with urllib.request.urlopen(req, context=ctx, timeout=60) as r, open(dest, "wb") as fh:
+                shutil.copyfileobj(r, fh)
+            return
+        except (ssl.SSLError, urllib.error.URLError) as e:
+            last = e
+    raise LyricVidError(f"Couldn't download {url}: {last}")
+
+
+def download_model(model_id: str, log=print) -> Path:
+    """Download one catalog model into the models folder (Whisper checks the file's SHA-256)."""
+    use_local_models()
+    if model_id in WHISPER_MODELS:
+        found = find_whisper_model(model_id)
+        if found:
+            log(f"  {model_id} is already on this PC: {found}")
+            return found
+        import whisper  # type: ignore
+        target = MODELS_DIR / "whisper"
+        log(f"  downloading Whisper {model_id} from {whisper._MODELS[model_id]}")
+        return Path(whisper._download(whisper._MODELS[model_id], str(target), in_memory=False))
+    if model_id == "demucs":
+        from demucs.pretrained import get_model  # type: ignore
+        repo = demucs_hf_repo()
+        log("  downloading demucs htdemucs from " + (f"https://huggingface.co/{repo}" if repo else demucs_source()[0]))
+        get_model("htdemucs")
+        return demucs_local() or MODELS_DIR
+    if model_id == "vad":
+        # Same files torch.hub would fetch, put where torch.hub looks, so stable-ts finds them offline.
+        import tempfile
+        import zipfile
+        target = torch_home() / "hub" / "snakers4_silero-vad_master"
+        if (target / "hubconf.py").is_file():
+            log(f"  Silero VAD is already on this PC: {target}")
+            return target
+        log(f"  downloading Silero VAD from {VAD_ZIP}")
+        with tempfile.TemporaryDirectory() as tmp:
+            z = Path(tmp) / "silero-vad.zip"
+            fetch(VAD_ZIP, z)
+            with zipfile.ZipFile(z) as zf:
+                zf.extractall(tmp)
+            top = next(d for d in Path(tmp).iterdir() if d.is_dir() and (d / "hubconf.py").is_file())
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.rmtree(target, ignore_errors=True)
+            shutil.move(str(top), str(target))
+        return target
+    raise LyricVidError(f"Unknown model '{model_id}'. Run  python lyricvid.py models  to see the list.")
+
+
+def load_whisper(name: str, log=print):
+    """Load a Whisper model from this PC, downloading it into the models folder only the first time."""
+    import stable_whisper  # type: ignore
+    found = find_whisper_model(name)
+    if found:
+        log(f"  using the Whisper model in {found}")
+        if Path(name).suffix == ".pt":
+            return stable_whisper.load_model(str(found))
+        return stable_whisper.load_model(name, download_root=str(found.parent))
+    if Path(name).suffix == ".pt":
+        raise LyricVidError(f"No Whisper model file at {name}")
+    target = MODELS_DIR / "whisper"
+    log(f"  downloading the '{name}' Whisper model once, into {target} (it stays there for next time)")
+    return stable_whisper.load_model(name, download_root=str(target))
 
 
 def find_vocals(folder: Path) -> Optional[Path]:
@@ -303,14 +495,14 @@ def whisper_align(user: List[Line], audio: Path, words_only: bool = False, log=p
     downloads more the first time. Aligning against a vocals-only file (a stem) helps the most with
     music; denoiser='demucs' separates the vocals itself (pip install demucs). vad=True uses Silero
     voice detection to keep words out of silences (downloads a small model on first use)."""
-    try:
-        import stable_whisper  # type: ignore
-    except ImportError:
+    import importlib.util
+    if importlib.util.find_spec("stable_whisper") is None:
         return False
     extra = ", ".join(x for x in (f"model {model_name}", "voice detection" if vad else "",
                                   f"{denoiser} vocal separation" if denoiser else "") if x)
     log(f"  aligning {Path(audio).name} with Whisper (stable-ts; {extra})... this can take a few minutes")
-    model = stable_whisper.load_model(model_name)
+    use_local_models()
+    model = load_whisper(model_name, log)
     lyric_lines = [l for l in user if l.text]
     text = "\n".join(l.text for l in lyric_lines)
     kw = {"vad": True} if vad else {}
@@ -1061,21 +1253,42 @@ def cmd_media(args) -> None:
     add_history(args.project, f"Planned {len(plan or [])} media clips (every {args.every} beats, {args.mode})")
 
 
+def cmd_models(args) -> None:
+    for model_id in args.get or []:
+        path = download_model(model_id)
+        print(f"  {model_id} ready: {path}")
+    print(f"Models folder: {MODELS_DIR}\n")
+    for r in model_catalog():
+        state = f"on this PC: {r['path']}" if r["path"] else "not downloaded"
+        print(f"{r['id']:15s} {r['kind']:16s} ~{r['mb'] or '?':>5} MB  {state}\n"
+              f"{'':15s} {r['use']}\n{'':15s} source: {r['source']}\n{'':15s} {r['license']}, {r['project']}\n")
+
+
 def cmd_words(args) -> None:
     folder = Path(args.project)
     song, s, audio = load_project(folder)
     source = Path(args.vocals) if args.vocals else (None if args.no_vocals else find_vocals(folder))
     if source:
         print(f"  using the vocals in {source.name} (use --no-vocals to align against the full song)")
+    total = sum(1 for l in song.lines if l.text)
+    before = sum(1 for l in song.lines if l.text and l.words)
     if not whisper_align(song.lines, source or audio, words_only=True, model_name=args.model,
                          vad=args.vad, denoiser="demucs" if args.demucs else None):
         raise LyricVidError("Word timing needs stable-ts:  pip install stable-ts")
-    (folder / "lyrics.lrc").write_text(to_lrc(song), encoding="utf-8")
-    export_all(folder)
     timed = sum(1 for l in song.lines if l.text and l.words)
     how = ", ".join(x for x in (f"model {args.model}", f"vocals from {source.name}" if source else "",
                                  "voice detection" if args.vad else "", "demucs" if args.demucs else "") if x)
-    add_history(folder, f"Added Whisper word times to {timed} of {sum(1 for l in song.lines if l.text)} lines ({how})")
+    if before and timed < before // 2:
+        # a run that lost its way (voice detection on a full song hears the music as silence) shouldn't
+        # throw away word times that were there
+        add_history(folder, f"Whisper run kept out: it timed only {timed} of {total} lines ({how}); "
+                            f"the {before} timed lines from before were kept")
+        raise LyricVidError(f"Whisper only found word times for {timed} of {total} lines (there were {before}), "
+                            "so lyrics.lrc was left as it was. Voice detection often fails on a full song: try "
+                            "without it, or with a vocals stem or Separate vocals.")
+    (folder / "lyrics.lrc").write_text(to_lrc(song), encoding="utf-8")
+    export_all(folder)
+    add_history(folder, f"Added Whisper word times to {timed} of {total} lines ({how})")
 
 
 def main(argv=None) -> None:
@@ -1119,14 +1332,20 @@ def main(argv=None) -> None:
 
     wd = sub.add_parser("words", help="add per-word timing for karaoke with Whisper (pip install stable-ts)")
     wd.add_argument("project")
-    wd.add_argument("--model", default="base", choices=WHISPER_MODELS,
-                    help="bigger is more accurate but slower: tiny, base (default), small, medium, large-v3")
+    wd.add_argument("--model", default="base",
+                    help="tiny, base (default), small, medium or large-v3 (bigger is more accurate but slower), "
+                         "or the path of a Whisper .pt file")
     wd.add_argument("--vocals", help="align against this vocals-only file (a stem). A file with 'vocal' in its "
                                      "name in the project folder is used automatically")
     wd.add_argument("--no-vocals", action="store_true", help="ignore a vocals file in the project folder")
     wd.add_argument("--vad", action="store_true", help="Silero voice detection: keeps words out of silences")
     wd.add_argument("--demucs", action="store_true", help="separate the vocals first (pip install demucs)")
     wd.set_defaults(func=cmd_words)
+
+    md = sub.add_parser("models", help="list the models word timing can use (and their sources), or download one")
+    md.add_argument("--get", nargs="+", metavar="MODEL",
+                    help="download these into the models folder now: a Whisper size, demucs, or vad")
+    md.set_defaults(func=cmd_models)
 
     b = sub.add_parser("build", help="regenerate the timeline files after editing lyrics.lrc")
     b.add_argument("project", help="project folder")

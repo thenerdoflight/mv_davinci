@@ -74,6 +74,18 @@ python lyricvid.py words "projects/<artist-song>"
   - **Whisper model** (or `--model`): `small` places words better than `base`; `medium` and `large-v3` are better still but much slower on a CPU, and download 1.5–3 GB once.
   - **Voice detection** (or `--vad`): keeps words out of silent stretches. It downloads a small model the first time.
   - `--demucs` separates the vocals itself when you have no stem (`pip install demucs` first).
+  - **Models stay on your PC.** Each model downloads only once, into the `models/` folder next to `lyricvid.py`. After that, word timing runs offline. Whisper also uses models already in its usual cache (`~/.cache/whisper`).
+    - **Models…** in the panel, or `python lyricvid.py models`, lists every model it can use: what each is for, its size, whether it's on this PC, and where it downloads from.
+    - Download one ahead of time with **Download selected**, or `python lyricvid.py models --get small demucs vad`.
+    - `--model path\to\file.pt` uses a Whisper model file you already have.
+
+    | Model | Used for | Downloads from | License |
+    |---|---|---|---|
+    | Whisper `tiny` … `large-v3`, `.en`, `large-v3-turbo` | Word timing | `openaipublic.azureedge.net` (OpenAI; the file's SHA-256 is checked) | MIT, [openai/whisper](https://github.com/openai/whisper) |
+    | demucs `htdemucs` | Separate vocals | Hugging Face [`adefossez/HTDemucs`](https://huggingface.co/adefossez/HTDemucs), or else `dl.fbaipublicfiles.com` | MIT, [facebookresearch/demucs](https://github.com/facebookresearch/demucs) |
+    | Silero VAD | Voice detection | GitHub [`snakers4/silero-vad`](https://github.com/snakers4/silero-vad) (master branch) | MIT |
+
+  - If a Whisper run times far fewer lines than `lyrics.lrc` already had, the file is left as it was. Voice detection on a full song can do this, because it takes the music for silence.
 - or type word times by hand in `lyrics.lrc`, in this format: `[00:12.00]<00:12.00>Walking <00:12.45>down <00:12.80>the road`
 
 ## Animation styles (keyframe templates)

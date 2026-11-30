@@ -754,26 +754,33 @@ class ElevatedProcess:
         return self.returncode
 
 
-def start_words_job(py, f, admin=False, extra=()):
-    """Run `lyricvid.py words <folder>` (stable-ts) in its own console window, so Resolve isn't frozen
-    for the minutes it takes. With admin, Windows asks for administrator rights first (needed where
-    stable-ts is installed for all users). Returns an object with poll()/returncode, as Popen has."""
-    args = py + [os.path.join(LYRICVID_HOME, "lyricvid.py"), "words", f] + list(extra)
+def start_cli_job(py, cli_args, admin=False, title="LyricVid", done="Done. Go back to Resolve and click Refresh.",
+                  failed="Something went wrong, see above."):
+    """Run `lyricvid.py <cli_args>` in its own console window, so Resolve isn't frozen while it works.
+    With admin, Windows asks for administrator rights first (needed where stable-ts is installed for
+    all users). Returns an object with poll()/returncode, as Popen has."""
+    args = py + [os.path.join(LYRICVID_HOME, "lyricvid.py")] + list(cli_args)
     if os.name != "nt":
         env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1")
         return subprocess.Popen(args, cwd=LYRICVID_HOME, env=env)
     run = " ".join(f'"{a}"' for a in args)
-    bat = os.path.join(tempfile.gettempdir(), "lyricvid_whisper.bat")
+    bat = os.path.join(tempfile.gettempdir(), f"lyricvid_{cli_args[0]}.bat")
     with open(bat, "w", encoding="utf-8") as fh:      # an elevated window doesn't inherit our environment
-        fh.write("@echo off\r\nchcp 65001 >nul\r\ntitle LyricVid - Whisper word times\r\n"
+        fh.write(f"@echo off\r\nchcp 65001 >nul\r\ntitle {title}\r\n"
                  f'cd /d "{LYRICVID_HOME}"\r\nset PYTHONIOENCODING=utf-8\r\nset PYTHONUNBUFFERED=1\r\n'
                  f"{run}\r\nset CODE=%errorlevel%\r\necho.\r\n"
-                 "if %CODE% neq 0 (echo Something went wrong, see above. lyrics.lrc.bak has the timing from before.) "
-                 "else (echo Done. Go back to Resolve, click Refresh, then Re-time lyrics.)\r\n"
+                 f"if %CODE% neq 0 (echo {failed}) else (echo {done})\r\n"
                  "pause\r\nexit /b %CODE%\r\n")
     if admin:
         return ElevatedProcess("cmd.exe", f'/c "{bat}"', LYRICVID_HOME)
     return subprocess.Popen(["cmd", "/c", bat], cwd=LYRICVID_HOME, creationflags=subprocess.CREATE_NEW_CONSOLE)
+
+
+def start_words_job(py, f, admin=False, extra=()):
+    """Whisper word timing (`lyricvid.py words <folder>`) in its own console window."""
+    return start_cli_job(py, ["words", f] + list(extra), admin, "LyricVid - Whisper word times",
+                         "Done. Go back to Resolve, click Refresh, then Re-time lyrics.",
+                         "Something went wrong, see above. lyrics.lrc.bak has the timing from before.")
 
 
 def lyrics_stale(f, tl):
@@ -932,12 +939,16 @@ win = disp.AddWindow({"ID": "LyricVidWin", "WindowTitle": "LyricVid", "Geometry"
               "Needed when stable-ts is installed for all users. Windows asks for permission first.")),
     row("Whisper model", ui.ComboBox(tip({"ID": "WhisperModel", "Weight": 0},
                                          "Bigger places words better but is slower, and downloads once: "
-                                         "base ~140 MB, small ~460 MB, medium ~1.5 GB, large-v3 ~3 GB")),
+                                         "base ~140 MB, small ~460 MB, medium ~1.5 GB, large-v3 ~3 GB. "
+                                         "Models are kept in the tool's models folder and reused.")),
         check("WhisperVad", "Voice detection", False,
-              "Silero voice detection keeps words out of silences (downloads a small model once)"),
+              "Silero voice detection keeps words out of silences. Use it with a vocals file or Separate "
+              "vocals: on a full song it can take the music for silence."),
         ui.Button(tip({"ID": "Vocals", "Text": "Vocals file...", "Weight": 0},
                       "Align against a vocals-only stem: the biggest help with music. "
-                      "It is copied into the project folder as vocals.wav (or .mp3...)."))),
+                      "It is copied into the project folder as vocals.wav (or .mp3...).")),
+        ui.Button(tip({"ID": "Models", "Text": "Models...", "Weight": 0},
+                      "See every model word timing can use, where it comes from, and download the ones you want"))),
     row("", ui.Label({"ID": "VocalsInfo", "Text": "", "Weight": 3}),
         check("WhisperDemucs", "Separate vocals", False,
               "No vocals file? demucs pulls the vocals out of the song first, so Whisper hears no instruments. "
@@ -1365,6 +1376,10 @@ def on_whisper():
     if admin:
         log("Windows will ask for administrator rights for the Whisper window...")
     model = itm["WhisperModel"].CurrentText or "base"
+    found = LV.find_whisper_model(model)
+    log(f"Whisper model '{model}': " + (f"on this PC ({found})." if found else
+                                        f"not on this PC yet; it downloads once into {LV.MODELS_DIR / 'whisper'} "
+                                        "and stays there."))
     extra = ["--model", model] + (["--vad"] if itm["WhisperVad"].Checked else [])
     if itm["WhisperDemucs"].Checked and not LV.find_vocals(f):
         if not python_has(py, "demucs"):
@@ -1405,6 +1420,119 @@ def on_vocals():
     LV.add_history(f, f"Added a vocals stem for Whisper ({os.path.basename(picked)})")
     show_vocals_info(f)
     log(f"Copied the vocals into the project as {os.path.basename(target)}. Click Run Whisper to use it.")
+
+
+models_win = None
+models_rows = []
+
+
+def fill_models():
+    global models_rows
+    t = models_win.GetItems()["ModelTree"]
+    t.Clear()
+    models_rows = LV.model_catalog()
+    for r in models_rows:
+        it = t.NewItem()
+        it.Text[0] = r["id"]
+        it.Text[1] = r["use"]
+        it.Text[2] = f"{r['mb']:,} MB" if r["mb"] else "?"
+        it.Text[3] = "yes" if r["path"] else "-"
+        t.AddTopLevelItem(it)
+    show_model(None)
+
+
+def selected_model():
+    t = models_win.GetItems()["ModelTree"]
+    picked = list((t.SelectedItems() or {}).values())      # CurrentItem() stays on the first row
+    it = picked[0] if picked else None
+    if not it:
+        return None
+    return next((r for r in models_rows if r["id"] == it.Text[0]), None)
+
+
+def show_model(ev=None):
+    d = models_win.GetItems()
+    r = selected_model()
+    d["ModelSource"].Text = r["source"] if r else ""
+    d["ModelInfo"].Text = (f"{r['kind']} ({r['id']}). License: {r['license']}. Project: {r['project']}. "
+                           + (f"On this PC: {r['path']}" if r["path"] else "Not downloaded yet.")
+                           if r else "Pick a model to see where it comes from.")
+
+
+models_job = None
+
+
+def open_models(ev=None):
+    """A window listing every model word timing can use, with its source, and downloads."""
+    global models_win
+    if models_win is not None:
+        fill_models()
+        models_win.Show()
+        models_win.Raise()
+        return
+    dlg = disp.AddWindow({"ID": "LyricVidModels", "WindowTitle": "LyricVid - models", "Geometry": [240, 100, 860, 540]},
+                         ui.VGroup([
+        ui.Label({"Text": f"Models the word timing can use. Each downloads once into {LV.MODELS_DIR} "
+                          "and then runs offline. Whisper also uses models already in its usual cache.",
+                  "WordWrap": True, "Weight": 0, "MinimumSize": [0, 34]}),
+        ui.Tree({"ID": "ModelTree", "Weight": 1, "RootIsDecorated": False, "AlternatingRowColors": True}),
+        ui.HGroup({"Weight": 0}, [ui.Label({"Text": "Source", "Weight": 0, "MinimumSize": [60, 0]}),
+                                  ui.LineEdit({"ID": "ModelSource", "ReadOnly": True, "Weight": 1})]),
+        ui.Label({"ID": "ModelInfo", "Text": "", "WordWrap": True, "Weight": 0, "MinimumSize": [0, 34]}),
+        ui.HGroup({"Weight": 0}, [
+            ui.Button({"ID": "ModelGet", "Text": "Download selected", "Weight": 0}),
+            ui.Button({"ID": "ModelFolder", "Text": "Open models folder", "Weight": 0}),
+            ui.Button({"ID": "ModelRefresh", "Text": "Refresh", "Weight": 0}),
+            ui.Label({"Text": "", "Weight": 1}),
+            ui.Button({"ID": "ModelClose", "Text": "Close", "Weight": 0})]),
+    ]))
+    d = dlg.GetItems()
+    t = d["ModelTree"]
+    t.ColumnCount = 4
+    t.SetHeaderLabels(["Model", "Used for", "Size", "On this PC"])
+    for col, w in enumerate((120, 470, 80, 80)):
+        t.ColumnWidth[col] = w
+    models_win = dlg
+
+    def download(ev=None):
+        global models_job
+        r = selected_model()
+        if not r:
+            d["ModelInfo"].Text = "Pick a model in the list first."
+            return
+        if r["path"]:
+            d["ModelInfo"].Text = f"{r['id']} is already on this PC: {r['path']}"
+            return
+        if models_job and models_job.poll() is None:
+            d["ModelInfo"].Text = "A download is still running in its own window."
+            return
+        py = whisper_python()
+        if not py:
+            d["ModelInfo"].Text = "stable-ts isn't installed for any Python on this PC (pip install stable-ts)."
+            return
+        if r["id"] == "demucs" and not python_has(py, "demucs"):
+            d["ModelInfo"].Text = "demucs isn't installed for that Python (pip install demucs)."
+            return
+        models_job = start_cli_job(py, ["models", "--get", r["id"]], bool(itm["WhisperAdmin"].Checked),
+                                   f"LyricVid - downloading {r['id']}",
+                                   "Done. Go back to the LyricVid models window and click Refresh.",
+                                   "The download failed, see above.")
+        log(f"Downloading {r['id']} ({r['mb'] or '?'} MB) from {r['source']} in its own window.")
+        d["ModelInfo"].Text = f"Downloading {r['id']} in its own window. Click Refresh when it says Done."
+
+    def open_folder(ev=None):
+        os.makedirs(LV.MODELS_DIR, exist_ok=True)
+        os.startfile(str(LV.MODELS_DIR)) if hasattr(os, "startfile") else None
+
+    dlg.On.ModelTree.CurrentItemChanged = show_model
+    dlg.On.ModelTree.ItemClicked = show_model
+    dlg.On.ModelGet.Clicked = download
+    dlg.On.ModelFolder.Clicked = open_folder
+    dlg.On.ModelRefresh.Clicked = lambda ev: fill_models()
+    dlg.On.ModelClose.Clicked = lambda ev: dlg.Hide()
+    dlg.On.LyricVidModels.Close = lambda ev: dlg.Hide()
+    fill_models()
+    dlg.Show()
 
 
 def check_whisper_job():
@@ -1460,6 +1588,7 @@ win.On.Sync.Clicked = lambda ev: on_sync()
 win.On.LoadTiming.Clicked = lambda ev: on_load_timing()
 win.On.Whisper.Clicked = lambda ev: on_whisper()
 win.On.Vocals.Clicked = lambda ev: on_vocals()
+win.On.Models.Clicked = open_models
 win.On.NewSong.Clicked = open_new_song
 win.On.SecPick.CurrentIndexChanged = show_section_style
 win.On.SecSet.Clicked = set_section_style
