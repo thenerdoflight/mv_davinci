@@ -58,7 +58,8 @@ Choose **LyricVid Karaoke** as the style, or only for some sections (`Chorus=Lyr
 
 The panel takes word times from `lyrics.lrc`. Lines without word times get estimated ones. For exact word timing:
 
-- install Whisper alignment and run the `words` command:
+- in the panel, click **Run Whisper (stable-ts)**. It runs in its own window for a few minutes while Resolve stays usable. Leave **Run as administrator** ticked if stable-ts is installed for all users; Windows then asks for permission. When that window says Done, click **Refresh**, then **Re-time lyrics**.
+- or install Whisper alignment and run the `words` command:
 
 ```powershell
 pip install stable-ts

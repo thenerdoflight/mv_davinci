@@ -11,7 +11,9 @@ import math
 import os
 import re
 import shutil
+import subprocess
 import sys
+import tempfile
 import time
 import traceback
 
@@ -670,6 +672,84 @@ def guess_folder():
         return None
 
 
+def whisper_python():
+    """A Python on this PC that has stable-ts installed, as a command list, or None.
+    Inside Resolve sys.executable may be Resolve itself, so look on the PATH too."""
+    cands = []
+    if os.path.basename(sys.executable or "").lower().startswith("python"):
+        cands.append([sys.executable])
+    for name in ("python", "python3"):
+        w = shutil.which(name)
+        if w and "windowsapps" not in w.lower() and [w] not in cands:   # skip the Microsoft Store stub
+            cands.append([w])
+    if shutil.which("py"):
+        cands.append([shutil.which("py"), "-3"])
+    probe = "import importlib.util, sys; sys.exit(0 if importlib.util.find_spec('stable_whisper') else 1)"
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    for c in cands:
+        try:
+            if subprocess.run(c + ["-c", probe], capture_output=True, timeout=30, creationflags=flags).returncode == 0:
+                return c
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return None
+
+
+class ElevatedProcess:
+    """A process started through the Windows admin (UAC) prompt, with Popen's poll()/returncode."""
+
+    def __init__(self, exe, params, cwd):
+        import ctypes
+        from ctypes import wintypes
+
+        class SHELLEXECUTEINFOW(ctypes.Structure):
+            _fields_ = [("cbSize", wintypes.DWORD), ("fMask", ctypes.c_ulong), ("hwnd", wintypes.HWND),
+                        ("lpVerb", wintypes.LPCWSTR), ("lpFile", wintypes.LPCWSTR),
+                        ("lpParameters", wintypes.LPCWSTR), ("lpDirectory", wintypes.LPCWSTR),
+                        ("nShow", ctypes.c_int), ("hInstApp", wintypes.HINSTANCE), ("lpIDList", ctypes.c_void_p),
+                        ("lpClass", wintypes.LPCWSTR), ("hkeyClass", wintypes.HKEY), ("dwHotKey", wintypes.DWORD),
+                        ("hIcon", wintypes.HANDLE), ("hProcess", wintypes.HANDLE)]
+        info = SHELLEXECUTEINFOW(cbSize=ctypes.sizeof(SHELLEXECUTEINFOW), fMask=0x40,  # SEE_MASK_NOCLOSEPROCESS
+                                 lpVerb="runas", lpFile=exe, lpParameters=params, lpDirectory=cwd, nShow=1)
+        if not ctypes.windll.shell32.ShellExecuteExW(ctypes.byref(info)):
+            err = ctypes.GetLastError()
+            raise RuntimeError("The administrator prompt was declined, so Whisper didn't run." if err == 1223
+                               else f"Couldn't start Whisper as administrator (Windows error {err}).")
+        self._ctypes, self._handle, self.returncode = ctypes, info.hProcess, None
+
+    def poll(self):
+        if self.returncode is None and self._handle:
+            code = self._ctypes.c_ulong()
+            self._ctypes.windll.kernel32.GetExitCodeProcess(self._handle, self._ctypes.byref(code))
+            if code.value != 259:                                   # STILL_ACTIVE
+                self.returncode = code.value
+                self._ctypes.windll.kernel32.CloseHandle(self._handle)
+                self._handle = None
+        return self.returncode
+
+
+def start_words_job(py, f, admin=False):
+    """Run `lyricvid.py words <folder>` (stable-ts) in its own console window, so Resolve isn't frozen
+    for the minutes it takes. With admin, Windows asks for administrator rights first (needed where
+    stable-ts is installed for all users). Returns an object with poll()/returncode, as Popen has."""
+    script = os.path.join(LYRICVID_HOME, "lyricvid.py")
+    if os.name != "nt":
+        env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1")
+        return subprocess.Popen(py + [script, "words", f], cwd=LYRICVID_HOME, env=env)
+    run = " ".join(f'"{a}"' for a in py + [script, "words", f])
+    bat = os.path.join(tempfile.gettempdir(), "lyricvid_whisper.bat")
+    with open(bat, "w", encoding="utf-8") as fh:      # an elevated window doesn't inherit our environment
+        fh.write("@echo off\r\nchcp 65001 >nul\r\ntitle LyricVid - Whisper word times\r\n"
+                 f'cd /d "{LYRICVID_HOME}"\r\nset PYTHONIOENCODING=utf-8\r\nset PYTHONUNBUFFERED=1\r\n'
+                 f"{run}\r\nset CODE=%errorlevel%\r\necho.\r\n"
+                 "if %CODE% neq 0 (echo Something went wrong, see above. lyrics.lrc.bak has the timing from before.) "
+                 "else (echo Done. Go back to Resolve, click Refresh, then Re-time lyrics.)\r\n"
+                 "pause\r\nexit /b %CODE%\r\n")
+    if admin:
+        return ElevatedProcess("cmd.exe", f'/c "{bat}"', LYRICVID_HOME)
+    return subprocess.Popen(["cmd", "/c", bat], cwd=LYRICVID_HOME, creationflags=subprocess.CREATE_NEW_CONSOLE)
+
+
 def lyrics_stale(f, tl):
     """True when lyrics.lrc was saved after the lyrics were last placed on this timeline."""
     try:
@@ -819,6 +899,11 @@ win = disp.AddWindow({"ID": "LyricVidWin", "WindowTitle": "LyricVid", "Geometry"
         ui.Button(tip({"ID": "LoadTiming", "Text": "Load saved timing...", "Weight": 1},
                       "Pick the lyrics.lrc that sync.html saved (usually in Downloads). "
                       "The old one is kept as lyrics.lrc.bak."))),
+    row("Word times", ui.Button(tip({"ID": "Whisper", "Text": "Run Whisper (stable-ts)", "Weight": 1},
+                                    "Finds when each word is sung, for karaoke. Takes a few minutes in its own "
+                                    "window; Resolve stays usable. The old lyrics.lrc is kept as lyrics.lrc.bak.")),
+        check("WhisperAdmin", "Run as administrator", os.name == "nt",
+              "Needed when stable-ts is installed for all users. Windows asks for permission first.")),
 
     heading("2. Look"),
     row("Installed style", ui.ComboBox(tip({"ID": "Style", "Weight": 1},
@@ -973,6 +1058,7 @@ def refresh(ev=None):
         itm["SecStyle"].AddItem(n)
     show_section_style()
     if ev is not None:              # the Refresh button: also re-read the project
+        check_whisper_job()
         show_status()
 
 
@@ -1026,6 +1112,7 @@ def remember(f):
     panel = {k: o[k] for k in ("upper", "wrap", "next_line", "sections", "beat_markers", "background",
                                "media", "layers", "every", "media_mode", "kenburns", "shuffle")}
     panel["template"] = itm["Template"].CurrentText
+    panel["whisper_admin"] = bool(itm["WhisperAdmin"].Checked)
     LV.update_settings(f, {"panel": panel})
     remember_folder(f)
 
@@ -1045,7 +1132,8 @@ def recall(f):
         return
     pnl = s.get("panel", {})
     for key, wid in (("upper", "Upper"), ("next_line", "NextLine"), ("background", "Background"),
-                     ("media", "Media"), ("kenburns", "KenBurns"), ("shuffle", "Shuffle")):
+                     ("media", "Media"), ("kenburns", "KenBurns"), ("shuffle", "Shuffle"),
+                     ("whisper_admin", "WhisperAdmin")):
         if key in pnl:
             itm[wid].Checked = bool(pnl[key])
     for key, wid in (("wrap", "Wrap"), ("every", "Every"), ("layers", "Layers")):
@@ -1212,6 +1300,45 @@ def on_sync():
         "When done, click Save lyrics.lrc there, then 'Load saved timing...' here.")
 
 
+whisper_job = None      # (Popen, folder) while stable-ts runs in its own window
+
+
+@guarded
+def on_whisper():
+    global whisper_job
+    f = folder()
+    if whisper_job and whisper_job[0].poll() is None:
+        raise RuntimeError("Whisper is still running in its own window. Wait for it to say Done.")
+    py = whisper_python()
+    if not py:
+        raise RuntimeError("stable-ts isn't installed for any Python on this PC. In a terminal run:  "
+                           "pip install stable-ts   then click this button again.")
+    target = os.path.join(f, "lyrics.lrc")
+    shutil.copyfile(target, target + ".bak")
+    admin = bool(itm["WhisperAdmin"].Checked)
+    if admin:
+        log("Windows will ask for administrator rights for the Whisper window...")
+    whisper_job = (start_words_job(py, f, admin=admin), f)
+    remember(f)
+    log("Whisper is finding the word times in its own window (a few minutes; the first run also downloads "
+        "a ~140 MB model). Resolve stays usable. When that window says Done, click Refresh, "
+        "then Re-time lyrics.")
+
+
+def check_whisper_job():
+    """Called on Refresh: report a finished Whisper run."""
+    global whisper_job
+    if whisper_job and whisper_job[0].poll() is not None:
+        code, f = whisper_job[0].returncode, whisper_job[1]
+        whisper_job = None
+        if code == 0:
+            log("Whisper finished: word times are in lyrics.lrc. Click Re-time lyrics to use them.")
+            fill_sections(f)
+        else:
+            log(f"Whisper stopped with an error (code {code}); its window shows why. "
+                "lyrics.lrc.bak has the timing from before.")
+
+
 @guarded
 def on_load_timing():
     f = folder()
@@ -1249,6 +1376,7 @@ win.On.DoBeats.Clicked = lambda ev: on_beats()
 win.On.OpenFolder.Clicked = lambda ev: on_open()
 win.On.Sync.Clicked = lambda ev: on_sync()
 win.On.LoadTiming.Clicked = lambda ev: on_load_timing()
+win.On.Whisper.Clicked = lambda ev: on_whisper()
 win.On.NewSong.Clicked = open_new_song
 win.On.SecPick.CurrentIndexChanged = show_section_style
 win.On.SecSet.Clicked = set_section_style
